@@ -405,3 +405,32 @@ func TestContactFieldEdits(t *testing.T) {
 		t.Fatal("a refused update changed the card")
 	}
 }
+
+func TestStaleContacts(t *testing.T) {
+	t.Parallel()
+
+	b, s := backend(t)
+	cs := connect(t, b)
+
+	book, _ := s.Collection(store.AddressBook, "addressbook")
+
+	for name, data := range map[string]string{
+		"a.vcf": "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Arash\r\nN:;Arash;;;\r\nTEL:+989123456789\r\nEND:VCARD\r\n",
+		"b.vcf": "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:b\r\nFN:Bita\r\nN:;Bita;;;\r\nEND:VCARD\r\n",
+		"c.vcf": "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c\r\nFN:Cyrus\r\nN:;Cyrus;;;\r\nORG:Kubit\r\nEND:VCARD\r\n",
+	} {
+		if _, _, err := book.Put(name, []byte(data), store.Condition{}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, isErr, msg := call[StaleOut](t, cs, "stale_contacts", map[string]any{})
+	if isErr || out.OnlyNameCount != 1 || out.OnlyName[0].ID != "b.vcf" || out.OnlyName[0].LastChanged == "" ||
+		out.NoPhoneOrEmailCount != 1 || out.NoPhoneOrEmail[0].Name != "Cyrus" || out.UnchangedCount != 0 || out.Years != 5 {
+		t.Fatalf("stale: %s %+v", msg, out)
+	}
+
+	if out, _, _ := call[StaleOut](t, cs, "stale_contacts", map[string]any{"limit": 1, "years": 1}); len(out.OnlyName) != 1 || out.Years != 1 {
+		t.Fatalf("stale with limit: %+v", out)
+	}
+}

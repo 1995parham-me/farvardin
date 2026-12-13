@@ -144,6 +144,7 @@ func New(s *store.Store, parse Parser, birthdays BirthdaySource, opts Options, l
 	h.mux.HandleFunc("POST "+p+"/duplicates/notsame", h.notSame)
 	h.mux.HandleFunc("POST "+p+"/duplicates/showall", h.showAllDuplicates)
 	h.mux.HandleFunc("GET "+p+"/deleted", h.deleted)
+	h.mux.HandleFunc("GET "+p+"/stale", h.stale)
 	h.mux.HandleFunc("POST "+p+"/deleted/restore", h.restoreDeleted)
 	h.mux.HandleFunc("POST "+p+"/contacts/{book}/{name}/restore", h.restoreVersion)
 

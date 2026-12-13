@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -29,6 +30,7 @@ func (t tools) registerTidy(s *mcp.Server, tool func(name, desc string, ann *mcp
 	mcp.AddTool(s, tool("merge_contacts", "Merge contacts into one: the kept contact gets what only the others have (phone numbers, emails, links, addresses, dates, a note, the larger photo), then the others are deleted. They stay in git history and list_deleted_contacts can bring them back. Pass the etag of every contact you read.", writes(true)), t.mergeContacts)
 	mcp.AddTool(s, tool("list_deleted_contacts", "List contacts that were deleted (by a phone, the web UI or MCP), newest first, with who deleted them. restore_contact brings one back.", readOnly()), t.listDeleted)
 	mcp.AddTool(s, tool("restore_contact", "Bring back a deleted contact (id from list_deleted_contacts) as it was before the delete, or put an existing contact back as it was at an earlier revision (from contact_history; pass its etag too). The restore is a new change on top; nothing is rewritten.", writes(false)), t.restoreContact)
+	mcp.AddTool(s, tool("stale_contacts", "Report contacts worth a look, without changing anything: those with only a name, those with no phone number and no email address, and those not changed in N years (default 5), oldest first. Each list is cut at limit; the counts are of all.", readOnly()), t.staleContacts)
 	mcp.AddTool(s, tool("fix_all_contact_phones", "Write every phone number that has no country code in international (E.164) form, in every contact lint_contacts reports as fixable. One change per contact; labels and other fields stay as they are.", writes(false)), t.fixAllPhones)
 }
 
@@ -252,4 +254,68 @@ func (t tools) fixAllPhones(_ context.Context, req *mcp.CallToolRequest, in Book
 	}
 
 	return nil, out, nil
+}
+
+// StaleIn is the input of stale_contacts.
+type StaleIn struct {
+	Book  string `json:"book,omitempty"`
+	Years int    `json:"years,omitempty" jsonschema:"report contacts not changed in this many years (default 5)"`
+	Limit int    `json:"limit,omitempty" jsonschema:"at most this many contacts per list (default 50)"`
+}
+
+// StaleContact is one contact of the stale report.
+type StaleContact struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	ETag        string `json:"etag"`
+	LastChanged string `json:"last_changed,omitempty"`
+}
+
+// StaleOut is the stale report.
+type StaleOut struct {
+	OnlyName            []StaleContact `json:"only_name"               jsonschema:"contacts with a name and nothing else"`
+	NoPhoneOrEmail      []StaleContact `json:"no_phone_or_email"       jsonschema:"other contacts without a phone number or an email address"`
+	Unchanged           []StaleContact `json:"unchanged"               jsonschema:"contacts not changed in the given years, oldest first"`
+	OnlyNameCount       int            `json:"only_name_count"`
+	NoPhoneOrEmailCount int            `json:"no_phone_or_email_count"`
+	UnchangedCount      int            `json:"unchanged_count"`
+	Years               int            `json:"years"`
+}
+
+func (t tools) staleContacts(_ context.Context, _ *mcp.CallToolRequest, in StaleIn) (*mcp.CallToolResult, StaleOut, error) {
+	book, err := t.book(in.Book)
+	if err != nil {
+		return nil, StaleOut{}, err
+	}
+
+	rep, err := t.editor().Stale(book.Name(), in.Years, time.Now())
+	if err != nil {
+		return nil, StaleOut{}, err
+	}
+
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+
+	list := func(cards []edits.StaleCard) []StaleContact {
+		out := make([]StaleContact, 0, min(len(cards), limit))
+
+		for _, c := range cards[:min(len(cards), limit)] {
+			sc := StaleContact{ID: c.ID, Name: c.Display, ETag: c.ETag, LastChanged: ""}
+			if !c.Changed.IsZero() {
+				sc.LastChanged = localTime(c.Changed)
+			}
+
+			out = append(out, sc)
+		}
+
+		return out
+	}
+
+	return nil, StaleOut{
+		OnlyName: list(rep.OnlyName), NoPhoneOrEmail: list(rep.NoPhoneOrEmail), Unchanged: list(rep.Unchanged),
+		OnlyNameCount: len(rep.OnlyName), NoPhoneOrEmailCount: len(rep.NoPhoneOrEmail), UnchangedCount: len(rep.Unchanged),
+		Years: rep.Years,
+	}, nil
 }
