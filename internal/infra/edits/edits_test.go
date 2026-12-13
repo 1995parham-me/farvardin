@@ -401,3 +401,25 @@ func TestContactFormBirthdayInVCard4(t *testing.T) {
 		t.Fatalf("1990-02-30: %v", err)
 	}
 }
+
+func TestContactFormKeepsStoredBadEmail(t *testing.T) {
+	t.Parallel()
+
+	e, book := setup(t)
+	etag := put(t, e, "a.vcf", vcard("a", "Ali", "EMAIL:ali at example.com"), "")
+
+	data, _ := contact.Parse([]byte(read(t, book, "a.vcf")))
+	f := edits.FormOf(data)
+	f.Title = "Engineer"
+
+	// The email a phone stored is not the form's to judge; only a new one is.
+	etag, err := e.Update("addressbook", "a.vcf", etag, f, who)
+	if err != nil {
+		t.Fatalf("an edit of another field was refused: %v", err)
+	}
+
+	f.Emails = append(f.Emails, contact.Labelled{Value: "not-an-email", Type: ""})
+	if _, err := e.Update("addressbook", "a.vcf", etag, f, who); !errors.Is(err, edits.ErrBadInput) {
+		t.Fatalf("a new bad email: %v", err)
+	}
+}

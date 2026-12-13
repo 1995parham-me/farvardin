@@ -131,7 +131,10 @@ func (f Form) displayName() string {
 	return f.Organization
 }
 
-func (f Form) check() error {
+// check refuses a form that cannot be written. Emails are checked only
+// when they are new: one a phone stored on the card is kept as it is,
+// so it does not block an edit of another field.
+func (f Form) check(old Form) error {
 	if f.displayName() == "" {
 		return fmt.Errorf("%w: a contact needs a name or an organization", ErrBadInput)
 	}
@@ -143,7 +146,8 @@ func (f Form) check() error {
 	}
 
 	for _, e := range f.Emails {
-		if !strings.Contains(e.Value, "@") {
+		known := slices.ContainsFunc(old.Emails, func(o contact.Labelled) bool { return o.Value == e.Value })
+		if !known && !strings.Contains(e.Value, "@") {
 			return fmt.Errorf("%w: %q is not an email address", ErrBadInput, e.Value)
 		}
 	}
@@ -247,7 +251,7 @@ func setOrganization(c *contact.Card, org string) {
 // file name and ETag.
 func (e Editor) Create(bookName string, f Form, requester string) (string, string, error) {
 	f = f.Clean()
-	if err := f.check(); err != nil {
+	if err := f.check(Form{}); err != nil { //nolint:exhaustruct // nothing is on a new card
 		return "", "", err
 	}
 
@@ -275,9 +279,6 @@ func (e Editor) Create(bookName string, f Form, requester string) (string, strin
 // did, nothing is written and the current ETag is returned.
 func (e Editor) Update(bookName, name, ifMatch string, f Form, requester string) (string, error) {
 	f = f.Clean()
-	if err := f.check(); err != nil {
-		return "", err
-	}
 
 	col, snap, err := e.book(bookName)
 	if err != nil {
@@ -302,8 +303,13 @@ func (e Editor) Update(bookName, name, ifMatch string, f Form, requester string)
 		return "", ErrGroup
 	}
 
+	old := FormOf(*c).Clean()
+	if err := f.check(old); err != nil {
+		return "", err
+	}
+
 	before := c.Clone()
-	f.apply(c, FormOf(*c).Clean(), e.Regions)
+	f.apply(c, old, e.Regions)
 
 	if contact.SameExceptRev(before, *c) {
 		return obj.ETag, nil
