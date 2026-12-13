@@ -121,7 +121,7 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	if cfg.MCP.Enabled {
-		mountMCP(mux, cfg.MCP, cfg.Contacts.PhoneRegion, s, davHandler, log)
+		mountMCP(mux, cfg, s, davHandler, log)
 	}
 
 	if m != nil && cfg.Server.MetricsListen == "" {
@@ -174,13 +174,13 @@ func serve(ctx context.Context, cmd *cli.Command) error {
 	}
 }
 
-func mountMCP(mux *http.ServeMux, cfg config.MCP, region []string, s *store.Store, d *dav.Handler, log *slog.Logger) {
+func mountMCP(mux *http.ServeMux, cfg config.Config, s *store.Store, d *dav.Handler, log *slog.Logger) {
 	mux.Handle("/mcp", mcpserver.Handler(mcpserver.Backend{
 		Store: s, Parse: d.Cache(), Full: d.Full(),
 		WriteCard: d.WriteCard, WriteEvent: d.WriteEvent, Delete: d.DeleteObject,
-		PhoneRegion: region,
-	}, cfg.Tokens))
-	log.Info("MCP enabled", "path", "/mcp", "tokens", len(cfg.Tokens))
+		PhoneRegion: cfg.Contacts.PhoneRegion, Photo: photoPolicy(cfg.Contacts), PhotoClient: nil,
+	}, cfg.MCP.Tokens))
+	log.Info("MCP enabled", "path", "/mcp", "tokens", len(cfg.MCP.Tokens))
 }
 
 // loadConfig reads the config and applies the command-line overrides.
@@ -212,15 +212,21 @@ func applyLimits(p config.Performance) {
 	}
 }
 
+// photoPolicy is the photo policy of the configuration, for phones' writes
+// and the cards MCP writes whole.
+func photoPolicy(c config.Contacts) contact.PhotoPolicy {
+	return contact.PhotoPolicy{
+		MaxSize: c.PhotoMaxSize, Guard: c.PhotoGuard, Stabilize: c.PhotoStabilize,
+		ThumbnailSize: c.ThumbnailSize, Quality: c.PhotoQuality,
+	}
+}
+
 func davOptions(cfg config.Config, uiPath string, pushSvc *push.Service) dav.Options {
 	return dav.Options{
-		Prefix:          cfg.Server.Prefix,
-		UIPath:          uiPath,
-		MaxResourceSize: cfg.Contacts.MaxResourceSize,
-		Photo: contact.PhotoPolicy{
-			MaxSize: cfg.Contacts.PhotoMaxSize, Guard: cfg.Contacts.PhotoGuard, Stabilize: cfg.Contacts.PhotoStabilize,
-			ThumbnailSize: cfg.Contacts.ThumbnailSize, Quality: cfg.Contacts.PhotoQuality,
-		},
+		Prefix:                cfg.Server.Prefix,
+		UIPath:                uiPath,
+		MaxResourceSize:       cfg.Contacts.MaxResourceSize,
+		Photo:                 photoPolicy(cfg.Contacts),
 		Birthdays:             cfg.Calendars.Birthdays,
 		BirthdayAlarmDays:     cfg.Calendars.BirthdayAlarmDays,
 		BirthdayColor:         cfg.Calendars.BirthdayColor,
