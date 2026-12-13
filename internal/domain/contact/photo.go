@@ -125,7 +125,8 @@ type PhotoPolicy struct {
 	MaxSize int
 	// Guard keeps the stored photo when a client sends a thumbnail of it
 	// (longer side <= ThumbnailSize while the stored one is at least twice
-	// as large).
+	// as large, with the same aspect ratio and the same picture once both
+	// are scaled down). A new small photo of something else is accepted.
 	Guard bool
 	// Stabilize keeps the stored photo bytes when a client sends the same
 	// picture encoded again (same size, near-identical pixels). This stops
@@ -298,8 +299,10 @@ func slicesIndex(lines []vcf.Line, name string) int {
 	return -1
 }
 
-// isThumbnailOf is true when in is small and old is at least twice as
-// large with the same aspect ratio (within 5 %).
+// isThumbnailOf is true when in is small, old is at least twice as large
+// with the same aspect ratio (within 5 %), and in is a downscale of old:
+// both look alike on a 16x16 grey thumbnail. A small photo that is a new
+// picture is not a thumbnail of the stored one.
 func isThumbnailOf(in, old Photo, thumb int) bool {
 	if thumb <= 0 || max(in.Width, in.Height) > thumb {
 		return false
@@ -312,8 +315,25 @@ func isThumbnailOf(in, old Photo, thumb int) bool {
 	a := float64(in.Width) / float64(in.Height)
 	b := float64(old.Width) / float64(old.Height)
 
-	return a/b > 0.95 && a/b < 1.05
+	if a/b <= 0.95 || a/b >= 1.05 {
+		return false
+	}
+
+	small, err1 := fingerprint(in.Data, draw.BiLinear)
+	large, err2 := fingerprint(old.Data, draw.BiLinear)
+
+	if err1 != nil || err2 != nil {
+		// Cannot compare: keep the stored photo, as before the check.
+		return true
+	}
+
+	return meanDiff(small, large) < thumbnailDiff
 }
+
+// thumbnailDiff is the mean grey difference (out of 255) under which a
+// small photo counts as a downscale of the stored one. It is looser than
+// a re-encode's: a phone's thumbnail is scaled and compressed hard.
+const thumbnailDiff = 10
 
 // samePicture compares two photos of equal size on a 16x16 grey
 // thumbnail. A mean difference under 3/255 is a re-encode, not a new
@@ -323,17 +343,23 @@ func samePicture(a, b Photo) bool {
 		return false
 	}
 
-	ga, err1 := fingerprint(a.Data)
-	gb, err2 := fingerprint(b.Data)
+	ga, err1 := fingerprint(a.Data, draw.ApproxBiLinear)
+	gb, err2 := fingerprint(b.Data, draw.ApproxBiLinear)
 
 	if err1 != nil || err2 != nil {
 		return false
 	}
 
+	return meanDiff(ga, gb) < 3
+}
+
+// meanDiff is the mean absolute difference of two fingerprints, rounded
+// down.
+func meanDiff(a, b []uint8) int {
 	var diff int
 
-	for i := range ga {
-		d := int(ga[i]) - int(gb[i])
+	for i := range a {
+		d := int(a[i]) - int(b[i])
 		if d < 0 {
 			d = -d
 		}
@@ -341,19 +367,22 @@ func samePicture(a, b Photo) bool {
 		diff += d
 	}
 
-	return diff < 3*len(ga)
+	return diff / len(a)
 }
 
 const fingerprintSize = 16
 
-func fingerprint(data []byte) ([]uint8, error) {
+// fingerprint scales the image to a 16x16 grey square. ApproxBiLinear
+// is enough to compare two images of one size; BiLinear filters every
+// source pixel, which a comparison across sizes needs.
+func fingerprint(data []byte, scaler draw.Scaler) ([]uint8, error) {
 	img, err := decodeImage(data)
 	if err != nil {
 		return nil, err
 	}
 
 	small := image.NewGray(image.Rect(0, 0, fingerprintSize, fingerprintSize))
-	draw.ApproxBiLinear.Scale(small, small.Bounds(), img, img.Bounds(), draw.Src, nil)
+	scaler.Scale(small, small.Bounds(), img, img.Bounds(), draw.Src, nil)
 
 	return small.Pix, nil
 }
