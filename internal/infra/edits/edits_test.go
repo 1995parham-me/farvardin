@@ -289,3 +289,75 @@ func TestStale(t *testing.T) {
 		t.Fatalf("report for eleven years: %+v", rep)
 	}
 }
+
+func TestContactForm(t *testing.T) {
+	t.Parallel()
+
+	e, book := setup(t)
+	etag := put(t, e, "a.vcf", vcard("a", "Ali", "ORG:Snapp;Maps", "item1.TEL;type=CELL:0912 345 6789", "item1.X-ABLabel:Persian"), "")
+
+	data, _ := contact.Parse([]byte(read(t, book, "a.vcf")))
+	f := edits.FormOf(data)
+
+	if f.Given != "Ali" || f.Organization != "Snapp" || len(f.Phones) != 1 || f.Phones[0].Type != "Persian" {
+		t.Fatalf("form %+v", f)
+	}
+
+	// Nothing changed: nothing is written.
+	if got, err := e.Update("addressbook", "a.vcf", etag, f, who); err != nil || got != etag {
+		t.Fatalf("unchanged update: %s, %v", got, err)
+	}
+
+	if revs, _ := book.History("a.vcf", 5); len(revs) != 1 {
+		t.Fatalf("an unchanged form made %d commits", len(revs))
+	}
+
+	// A new company keeps the department; the phone keeps its bytes.
+	f.Organization = "Snapp!"
+	f.Family = "Rezaei"
+
+	etag2, err := e.Update("addressbook", "a.vcf", etag, f, who)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := read(t, book, "a.vcf")
+	for _, want := range []string{"ORG:Snapp!;Maps\r\n", "N:Rezaei;Ali;;;\r\n", "item1.TEL;type=CELL:0912 345 6789\r\n", "FN:Ali\r\n"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("updated card lacks %q:\n%s", want, got)
+		}
+	}
+
+	if _, err := e.Update("addressbook", "a.vcf", etag, f, who); !errors.Is(err, edits.ErrChanged) {
+		t.Fatalf("stale update: %v", err)
+	}
+
+	f.Birthday = "16 March"
+	if _, err := e.Update("addressbook", "a.vcf", etag2, f, who); !errors.Is(err, edits.ErrBadInput) {
+		t.Fatalf("bad birthday: %v", err)
+	}
+
+	// Group cards are not contacts here.
+	g := put(t, e, "g.vcf", vcard("g", "Family", "X-ADDRESSBOOKSERVER-KIND:group"), "")
+	if err := e.Remove("addressbook", "g.vcf", g, who); !errors.Is(err, edits.ErrGroup) {
+		t.Fatalf("group delete: %v", err)
+	}
+
+	if err := e.Remove("addressbook", "a.vcf", "stale", who); !errors.Is(err, edits.ErrChanged) {
+		t.Fatalf("stale delete: %v", err)
+	}
+
+	if err := e.Remove("addressbook", "a.vcf", etag2, who); err != nil {
+		t.Fatal(err)
+	}
+
+	// A company without a person's name is a contact too.
+	name, _, err := e.Create("addressbook", edits.Form{Organization: "Correos", URLs: []contact.Labelled{{Value: "https://correos.es", Type: ""}}}, who) //nolint:exhaustruct // a sparse form
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := read(t, book, name); !strings.Contains(got, "FN:Correos\r\n") || !strings.Contains(got, "N:;;;;\r\n") || !strings.Contains(got, "URL:https://correos.es\r\n") {
+		t.Fatalf("created card:\n%s", got)
+	}
+}

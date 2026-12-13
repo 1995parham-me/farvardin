@@ -1,0 +1,66 @@
+{{template "head" .}}
+<div class="pagehead"><h1 dir="auto">{{.Title}}</h1></div>
+{{if .Failed}}<p class="flash bad" role="alert">{{template "icon" "alert"}}{{.Failed}}</p>{{end}}
+<form class="edit" method="post" action="{{if .File}}{{ui "/contacts/"}}{{.Book}}/{{.File}}/edit{{else}}{{ui "/contacts/"}}{{.Book}}/new{{end}}">
+  {{/* Enter in a field saves: the first submit button of a form is its default. */}}
+  <button class="default-submit" type="submit" tabindex="-1" aria-hidden="true">Save</button>
+  {{if .File}}<input type="hidden" name="if_match" value="{{.ETag}}">{{end}}
+  <div class="grid2">
+    <section class="panel">
+      <h2>{{template "icon" "users"}}Name</h2>
+      <div class="formgrid">
+        <label class="span2">Full name<input name="full_name" value="{{.Form.FullName}}" dir="auto" autocomplete="off" placeholder="Built from the parts below when empty"></label>
+        <label>Prefix<input name="prefix" value="{{.Form.Prefix}}" dir="auto" autocomplete="off"></label>
+        <label>Given name<input name="given" value="{{.Form.Given}}" dir="auto" autocomplete="off"></label>
+        <label>Middle name<input name="middle" value="{{.Form.Middle}}" dir="auto" autocomplete="off"></label>
+        <label>Family name<input name="family" value="{{.Form.Family}}" dir="auto" autocomplete="off"></label>
+        <label>Suffix<input name="suffix" value="{{.Form.Suffix}}" dir="auto" autocomplete="off"></label>
+        <label>Nickname<input name="nickname" value="{{.Form.Nickname}}" dir="auto" autocomplete="off"></label>
+      </div>
+    </section>
+    <section class="panel">
+      <h2>{{template "icon" "home"}}Work and dates</h2>
+      <div class="formgrid">
+        <label class="span2">Organization<input name="organization" value="{{.Form.Organization}}" dir="auto" autocomplete="off"></label>
+        <label class="span2">Job title<input name="title" value="{{.Form.Title}}" dir="auto" autocomplete="off"></label>
+        <label class="span2">Birthday<input name="birthday" value="{{.Form.Birthday}}" autocomplete="off" placeholder="YYYY-MM-DD, or --MM-DD without a year" pattern="(\d{4}-\d{2}-\d{2}|--\d{2}-\d{2})" class="mono"></label>
+      </div>
+    </section>
+  </div>
+  <div class="grid2">
+    <section class="panel">
+      <h2>{{template "icon" "phone"}}Phones</h2>
+      <div class="rows" data-rows>{{range .Phones}}{{template "editrow" .}}{{end}}</div>
+      <button class="button" type="submit" name="add" value="tel" formnovalidate data-add>{{template "icon" "plus"}}Add phone</button>
+    </section>
+    <section class="panel">
+      <h2>{{template "icon" "mail"}}Emails</h2>
+      <div class="rows" data-rows>{{range .Emails}}{{template "editrow" .}}{{end}}</div>
+      <button class="button" type="submit" name="add" value="email" formnovalidate data-add>{{template "icon" "plus"}}Add email</button>
+    </section>
+  </div>
+  <div class="grid2 wide">
+    <section class="panel">
+      <h2>{{template "icon" "download"}}Links</h2>
+      <div class="rows" data-rows>{{range .URLs}}{{template "editrow" .}}{{end}}</div>
+      <button class="button" type="submit" name="add" value="url" formnovalidate data-add>{{template "icon" "plus"}}Add link</button>
+    </section>
+    <section class="panel">
+      <h2>{{template "icon" "edit"}}Note</h2>
+      <textarea name="note" rows="6" dir="auto" aria-label="Note">{{.Form.Note}}</textarea>
+    </section>
+  </div>
+  <div class="actions">
+    <button class="button primary" type="submit">{{template "icon" "check"}}{{if .File}}Save{{else}}Create contact{{end}}</button>
+    <a class="button" href="{{if .File}}{{ui "/contacts/"}}{{.Book}}/{{.File}}{{else}}{{ui "/contacts/"}}{{.Book}}/{{end}}">Cancel</a>
+    <span class="muted">Saved as a git commit and pushed to the phones at once.</span>
+  </div>
+  {{range $kind, $types := .Types}}<datalist id="types-{{$kind}}">{{range $types}}<option value="{{.}}">{{end}}</datalist>{{end}}
+</form>
+{{template "foot" .}}
+
+{{define "editrow"}}<div class="row-edit" data-row>
+  <input name="{{.Kind}}" value="{{.Value}}" {{if eq .Kind "email"}}type="email"{{else if eq .Kind "tel"}}type="tel"{{else}}type="text" inputmode="url"{{end}} dir="auto" autocomplete="off" aria-label="{{if eq .Kind "tel"}}Phone number{{else if eq .Kind "email"}}Email address{{else}}Link{{end}}" placeholder="{{if eq .Kind "tel"}}+34 600 000 000{{else if eq .Kind "email"}}name@example.com{{else}}https://{{end}}">
+  <input class="label" name="{{.Kind}}_type" value="{{.Type}}" list="types-{{.Kind}}" autocomplete="off" aria-label="Label" placeholder="label">
+  <button class="ghost" type="submit" name="remove" value="{{.Kind}}:{{.Index}}" formnovalidate title="Remove" data-remove>{{template "icon" "x"}}</button>
+</div>{{end}}

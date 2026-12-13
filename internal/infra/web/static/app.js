@@ -42,6 +42,29 @@
     if (filter.value) apply();
   }
 
+  // Contact form: add and remove phone, email and link rows in place.
+  // Without the script the buttons ask the server for the form again.
+  for (const b of document.querySelectorAll("[data-add]")) {
+    b.addEventListener("click", (e) => {
+      const rows = b.parentElement.querySelector("[data-rows]");
+      const last = rows && rows.querySelector("[data-row]:last-child");
+      if (!last) return;
+      e.preventDefault();
+      const row = last.cloneNode(true);
+      for (const i of row.querySelectorAll("input")) i.value = "";
+      rows.append(row);
+      row.querySelector("input").focus();
+    });
+  }
+  document.addEventListener("click", (e) => {
+    const b = e.target instanceof Element && e.target.closest("[data-remove]");
+    if (!b) return;
+    e.preventDefault();
+    const row = b.closest("[data-row]");
+    if (row.parentElement.querySelectorAll("[data-row]").length > 1) row.remove();
+    else for (const i of row.querySelectorAll("input")) i.value = "";
+  });
+
   // Copy buttons.
   for (const b of document.querySelectorAll("[data-copy]")) {
     b.addEventListener("click", async () => {

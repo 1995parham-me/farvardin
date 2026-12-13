@@ -1,7 +1,7 @@
 // Package edits holds the changes the web UI and MCP make to an address
-// book beyond a single field update: merging duplicate cards, restoring a
-// card's earlier version or a deleted card, and fixing every phone number
-// at once. Each goes through the server's validated write path, so it is
+// book: the contact form (create, edit, delete), merging duplicate cards,
+// restoring a card's earlier version or a deleted card, and fixing every
+// phone number at once. Each goes through the server's validated write path, so it is
 // checked, committed and pushed like a phone's write.
 package edits
 
