@@ -80,39 +80,24 @@ func (c *Card) SetText(name, value string) {
 	c.Replace(name, []vcf.Line{line(name, vcf.Escape(value))})
 }
 
+// knownTypes go in the TYPE parameter of TEL, EMAIL and URL; any other
+// type is a label.
+var knownTypes = map[string]bool{"home": true, "work": true, "cell": true, "mobile": true, "fax": true, "pager": true, "main": true, "other": true, "iphone": true}
+
 // SetLabelled replaces every value of a multi-valued property (TEL, EMAIL,
 // URL). Known vCard types go in TYPE; anything else becomes an Apple
-// X-ABLabel so iOS shows it.
+// X-ABLabel, in a group the card does not use yet, so iOS shows it.
 func (c *Card) SetLabelled(name string, values []Labelled) {
-	known := map[string]bool{"home": true, "work": true, "cell": true, "mobile": true, "fax": true, "pager": true, "main": true, "other": true, "iphone": true}
+	g := newGroups(*c)
 
-	var (
-		lines []vcf.Line
-		n     int
-	)
+	var lines []vcf.Line
 
 	for _, v := range values {
 		if strings.TrimSpace(v.Value) == "" {
 			continue
 		}
 
-		l := line(name, vcf.Escape(v.Value))
-		t := strings.ToLower(strings.TrimSpace(v.Type))
-
-		switch {
-		case t == "mobile":
-			l.SetParam("TYPE", "CELL")
-		case known[t]:
-			l.SetParam("TYPE", strings.ToUpper(t))
-		case t != "":
-			n++
-			l.Group = "farv" + string(rune('a'+n%26))
-			lines = append(lines, l, vcf.Line{Group: l.Group, Name: "X-ABLABEL", Params: nil, Value: vcf.Escape(v.Type), Spelling: "X-ABLabel"})
-
-			continue
-		}
-
-		lines = append(lines, l)
+		lines = append(lines, c.typed(line(name, vcf.Escape(v.Value)), v.Type, knownTypes, g)...)
 	}
 
 	c.Replace(name, lines)
