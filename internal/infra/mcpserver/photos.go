@@ -215,7 +215,9 @@ func publicAddr(ip netip.Addr) bool {
 // publicClient fetches only over https and only from public addresses.
 // The address is checked when the connection is made, after the name is
 // resolved, so neither a redirect nor a name that resolves to a private
-// address gets through. No proxy is used: it would hide the address.
+// address gets through. No proxy is used: it would hide the address. The
+// client is made for one fetch, so it keeps no idle connection open
+// after it.
 func publicClient() *http.Client {
 	dialer := &net.Dialer{ //nolint:exhaustruct // the timeouts and the check
 		Timeout: 10 * time.Second,
@@ -236,6 +238,7 @@ func publicClient() *http.Client {
 
 	transport := &http.Transport{ //nolint:exhaustruct // no proxy, bounded waits
 		Proxy:                  nil,
+		DisableKeepAlives:      true,
 		DialContext:            dialer.DialContext,
 		ForceAttemptHTTP2:      true,
 		TLSHandshakeTimeout:    10 * time.Second,

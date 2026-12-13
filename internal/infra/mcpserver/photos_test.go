@@ -99,6 +99,10 @@ func TestPhotoFetchIsPublicOnly(t *testing.T) {
 		t.Fatalf("loopback fetch: %v", err)
 	}
 
+	if tr, ok := publicClient().Transport.(*http.Transport); !ok || !tr.DisableKeepAlives {
+		t.Fatal("a client made for one fetch keeps its connection open")
+	}
+
 	if _, err := fetchPhoto(t.Context(), publicClient(), "https://user:pw@example.com/x.jpg"); err == nil {
 		t.Fatal("a URL with credentials went through")
 	}
