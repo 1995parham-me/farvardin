@@ -126,14 +126,19 @@ type MergeResult struct {
 	// Failed names the cards that were merged but could not be deleted
 	// afterwards; their content is in the kept card.
 	Failed map[string]string
+	// Groups are the group cards whose members were rewritten: the
+	// merged cards' UIDs are replaced by the kept card's.
+	Groups []GroupChange
 }
 
 // Merge adds what only the other cards have to keep (phone numbers,
 // emails, links, the larger photo, and so on; see contact.Merge), stores
 // it, and then deletes the others. Every card must still have the ETag
-// the caller read, so a phone's edit in between is never lost.
+// the caller read, so a phone's edit in between is never lost. The kept
+// card inherits the groups of the others: every group card that names a
+// merged card names the kept card instead.
 func (e Editor) Merge(bookName string, keep Card, others []Card, requester string) (MergeResult, error) {
-	res := MergeResult{Kept: keep.ID, ETag: "", Merged: nil, Failed: nil}
+	res := MergeResult{Kept: keep.ID, ETag: "", Merged: nil, Failed: nil, Groups: nil}
 
 	if keep.ID == "" || len(others) == 0 || slices.ContainsFunc(others, func(o Card) bool { return o.ID == keep.ID }) {
 		return res, ErrBadMerge
@@ -156,6 +161,7 @@ func (e Editor) Merge(bookName string, keep Card, others []Card, requester strin
 
 	out := *merged
 	etags := map[string]string{}
+	uids := map[string]string{} // id -> the UID groups name it by
 
 	for _, o := range others {
 		obj, err := current(snap, o.ID, o.ETag)
@@ -170,6 +176,7 @@ func (e Editor) Merge(bookName string, keep Card, others []Card, requester strin
 
 		out = contact.Merge(out, *other, e.Regions)
 		etags[o.ID] = obj.ETag
+		uids[o.ID] = memberKey(*other)
 	}
 
 	out.Touch(time.Now())
@@ -193,7 +200,54 @@ func (e Editor) Merge(bookName string, keep Card, others []Card, requester strin
 		res.Merged = append(res.Merged, o.ID)
 	}
 
+	res.Groups = e.inheritGroups(bookName, col, memberKey(out), uids, res, requester)
+
 	return res, nil
+}
+
+// inheritGroups puts the kept card of a merge in every group of the
+// merged cards, and takes out the merged cards that were deleted.
+func (e Editor) inheritGroups(bookName string, col *store.Collection, keep string, uids map[string]string, res MergeResult, requester string) []GroupChange {
+	if keep == "" {
+		return nil
+	}
+
+	gone := map[string]bool{}  // UIDs of the deleted cards
+	other := map[string]bool{} // UIDs of every merged card
+
+	for id, uid := range uids {
+		if uid == "" || uid == keep {
+			continue
+		}
+
+		other[uid] = true
+
+		if slices.Contains(res.Merged, id) {
+			gone[uid] = true
+		}
+	}
+
+	if len(other) == 0 {
+		return nil
+	}
+
+	snap, err := col.Snapshot()
+	if err != nil {
+		return []GroupChange{{ID: "", Name: "", Removed: nil, Added: nil, Error: "reading the groups: " + err.Error()}}
+	}
+
+	return e.rewriteGroups(bookName, col, snap.Objects, false, requester, func(members []string) []string {
+		if !slices.ContainsFunc(members, func(m string) bool { return other[m] }) {
+			return members
+		}
+
+		members = slices.DeleteFunc(members, func(m string) bool { return gone[m] })
+		if !slices.Contains(members, keep) {
+			members = append(members, keep)
+		}
+
+		return members
+	})
 }
 
 // RestoreVersion puts back a card exactly as it was at an earlier
@@ -268,34 +322,97 @@ type Removed struct {
 	Display string
 }
 
+// Restored is a card brought back and the groups it was put back in.
+type Restored struct {
+	ETag   string
+	Groups []GroupChange
+}
+
 // RestoreDeleted brings a deleted card back under its old name, with the
-// content it had before the delete.
-func (e Editor) RestoreDeleted(bookName, name, requester string) (string, error) {
+// content it had before the delete, and puts it back in the groups that
+// named it when it was deleted and still exist (DeleteContact took it out
+// of them). A group it was taken out of on purpose after the delete gets
+// it back as well.
+func (e Editor) RestoreDeleted(bookName, name, requester string) (Restored, error) {
+	res := Restored{ETag: "", Groups: nil}
+
 	col, snap, err := e.book(bookName)
 	if err != nil {
-		return "", err
+		return res, err
 	}
 
 	if _, ok := snap.Lookup(name); ok {
-		return "", fmt.Errorf("%w: %s exists; it is not deleted", ErrBadRestore, name)
+		return res, fmt.Errorf("%w: %s exists; it is not deleted", ErrBadRestore, name)
 	}
 
 	gone, err := col.Deleted()
 	if err != nil {
-		return "", fmt.Errorf("reading history: %w", err)
+		return res, fmt.Errorf("reading history: %w", err)
 	}
 
 	i := slices.IndexFunc(gone, func(r store.Removed) bool { return r.Name == name })
 	if i < 0 {
-		return "", fmt.Errorf("%w: no deleted contact %q", ErrNotFound, name)
+		return res, fmt.Errorf("%w: no deleted contact %q", ErrNotFound, name)
 	}
 
 	data, err := col.ReadBlob(gone[i].Last)
 	if err != nil {
-		return "", fmt.Errorf("reading %s: %w", gone[i].Last, err)
+		return res, fmt.Errorf("reading %s: %w", gone[i].Last, err)
 	}
 
-	return e.Write(bookName, name, data, "", requester)
+	res.ETag, err = e.Write(bookName, name, data, "", requester)
+	if err != nil {
+		return res, err
+	}
+
+	res.Groups = e.regroup(bookName, col, gone[i], requester)
+
+	return res, nil
+}
+
+// regroup puts a restored card back in the groups that named it in the
+// commit that deleted it. Each group was written after that commit, so
+// the book as it was then still lists the card in them.
+func (e Editor) regroup(bookName string, col *store.Collection, r store.Removed, requester string) []GroupChange {
+	c, _, err := e.Parse(col, r.Last)
+	if err != nil || c == nil || memberKey(*c) == "" {
+		return nil
+	}
+
+	uid := memberKey(*c)
+
+	then, err := col.SnapshotAt(r.Deleted.Commit)
+	if err != nil {
+		return nil
+	}
+
+	was := map[string]bool{} // group object names that had the card
+
+	for _, o := range then.Objects {
+		g, _, err := e.Parse(col, o.ETag)
+		if err == nil && g != nil && contact.IsGroup(*g) && slices.Contains(g.Members(), uid) {
+			was[o.Name] = true
+		}
+	}
+
+	if len(was) == 0 {
+		return nil
+	}
+
+	snap, err := col.Snapshot()
+	if err != nil {
+		return nil
+	}
+
+	objs := slices.DeleteFunc(slices.Clone(snap.Objects), func(o store.Object) bool { return !was[o.Name] })
+
+	return e.rewriteGroups(bookName, col, objs, false, requester, func(members []string) []string {
+		if slices.Contains(members, uid) {
+			return members
+		}
+
+		return append(members, uid)
+	})
 }
 
 // ErrBadRestore is returned for a restore of a card that is not deleted.
