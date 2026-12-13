@@ -42,12 +42,13 @@ Your phones sync contacts and calendars over CardDAV and CalDAV, and the server 
 - CardDAV ([RFC 6352](https://www.rfc-editor.org/rfc/rfc6352)) with `sync-collection`, multiget and `addressbook-query`
 - vCard **3.0 ⇄ 4.0** per client, with [RFC 9554](https://www.rfc-editor.org/rfc/rfc9554) fields mapped to Apple's
 - **JSContact** ([RFC 9553](https://www.rfc-editor.org/rfc/rfc9553)) on request
-- **Photo guard**: thumbnails never replace a full photo; re-encodes keep the stored bytes; oversized photos are scaled once
+- **Photo guard**: a thumbnail of the stored photo never replaces it, while a new small photo is still accepted; re-encodes keep the stored bytes; oversized photos are scaled once
 - Byte-exact storage: lines nobody edited keep their bytes
 - **Phone numbers**: with `phone_region` set to one country or a list (`["IR", "ES"]`), lint suggests the E.164 form of numbers without a country code and fixes them on request; search finds a number however it is written
 - **Duplicates**: cards that share a number, an email or a name are grouped and can be merged into one, or marked as different contacts; a company and its people are never grouped by a shared number or email
-- **Undelete**: every deleted contact can be restored, and any card can go back to an earlier version
-- **Groups**: group cards (`X-ADDRESSBOOKSERVER-KIND:group`, what iOS writes and what DAVx5 turns into Android contact groups) and `CATEGORIES` are both read; the web UI filters by group and lists each group's members, and MCP creates and edits group cards
+- **Undelete**: every deleted contact can be restored, back in the groups it was in, and any card can go back to an earlier version
+- **Groups**: group cards (`X-ADDRESSBOOKSERVER-KIND:group`, what iOS writes and what DAVx5 turns into Android contact groups) and `CATEGORIES` are both read; the web UI filters by group and lists each group's members, and MCP creates and edits group cards; deletes, merges and restores keep every group's members in step
+- **Stale contacts**: cards with only a name, with no phone or email, or unchanged for years are listed for a look
 
 </td>
 <td width="33%" valign="top">
@@ -55,11 +56,13 @@ Your phones sync contacts and calendars over CardDAV and CalDAV, and the server 
 ### 📅 Calendars
 
 - CalDAV ([RFC 4791](https://www.rfc-editor.org/rfc/rfc4791)) with time-range queries, recurring events included
+- **Full RRULE expansion**: every `BYxxx` part, `COUNT`, `UNTIL`, `RDATE`, `EXDATE` and overridden instances, at the same wall-clock time across DST
 - A live **birthdays calendar** generated from the address book
 - Every calendar is also a **webcal feed** (`GET` returns one `.ics`)
 - `MKCALENDAR`, colors, order and descriptions for Apple clients
 - Push to the phones the moment anything changes
-- **Your time zone** (`server.timezone`): floating times and all-day dates are read where you are, and Outlook zone names are understood
+- **Your time zone** (`server.timezone`): floating times and all-day dates are read where you are, Outlook zone names are understood, and new events are written in your zone with a `VTIMEZONE`
+- **Reminders** (`VALARM`) on events, and an end before the start is refused
 
 </td>
 <td width="33%" valign="top">
@@ -67,7 +70,8 @@ Your phones sync contacts and calendars over CardDAV and CalDAV, and the server 
 ### 🔁 Sync & safety
 
 - **WebDAV-Push** ([draft](https://github.com/bitfireAT/webdav-push)) with RFC 8291 encryption and VAPID
-- Validation, UID uniqueness and `If-Match` on every write
+- Validation, UID uniqueness (checked under the collection lock) and `If-Match` on every write
+- The web UI's login locks an address out after five failures, parallel attempts included
 - Writes are fsynced before the branch moves: a power cut can't corrupt the store
 - Collections can't be deleted over DAV — no phone can wipe itself empty
 
@@ -80,8 +84,9 @@ Your phones sync contacts and calendars over CardDAV and CalDAV, and the server 
 
 - Dashboard: coming birthdays, this week, recent changes by device
 - Contacts: letter index, filters, search as you type (`/`)
+- **Create, edit and delete contacts**: names, phones, emails and links with their labels, birthday and note, through the same validated write as a phone's; a stale form is refused, not saved over a newer edit
 - Per-contact **field-level history** and **photo history with Restore**
-- **Tidy**: lint with *Add country codes everywhere*, duplicates with merge, deleted contacts with restore
+- **Tidy**: lint with *Add country codes everywhere*, duplicates with merge, deleted contacts with restore, stale contacts
 - Restore any earlier version of a card; downloads in 3.0 / 4.0 / JSContact
 - Its own login (JWT), in the [Naz](https://github.com/1995parham/naz.vim) palette, no external assets
 
@@ -90,9 +95,10 @@ Your phones sync contacts and calendars over CardDAV and CalDAV, and the server 
 
 ### 🤖 MCP
 
-- A [Model Context Protocol](https://modelcontextprotocol.io) endpoint with 28 tools
-- Search, read, create, update and delete contacts and events
-- History, photo restore, birthdays, lint
+- A [Model Context Protocol](https://modelcontextprotocol.io) endpoint with 35 tools
+- Search, read, create, update and delete contacts and events, down to one address, date or phone number
+- History, photo restore, birthdays, lint, stale contacts, export
+- Every occurrence of a repeating event, event search, free and busy times
 - Duplicates and merge, undelete, fix every phone number at once
 - Every write is checked like a phone's and is a git commit naming the token
 
@@ -190,12 +196,13 @@ claude mcp add --transport http farvardin https://dav.example.com/mcp \
 
 | Contacts | Calendars |
 | --- | --- |
-| `search_contacts` · `get_contact` · `create_contact` · `update_contact` · `delete_contact` | `list_calendars` · `list_events` · `get_event` |
-| `contact_history` · `restore_contact_photo` · `upcoming_birthdays` · `lint_contacts` · `fix_contact_phones` · `fix_all_contact_phones` | `create_event` · `update_event` · `delete_event` |
+| `search_contacts` · `get_contact` · `create_contact` · `update_contact` · `delete_contact` · `export_contacts` | `list_calendars` · `list_events` · `get_event` · `search_events` · `free_busy` |
+| `contact_history` · `restore_contact_photo` · `set_contact_photo` · `restore_low_res_photos` · `upcoming_birthdays` | `create_event` · `update_event` · `delete_event` |
+| `lint_contacts` · `fix_contact_phones` · `fix_all_contact_phones` · `stale_contacts` | |
 | `find_duplicate_contacts` · `merge_contacts` · `mark_not_duplicates` · `list_deleted_contacts` · `restore_contact` | |
-| `list_groups` · `create_group` · `add_to_group` · `remove_from_group` · `rename_group` · `delete_group` | |
+| `list_groups` · `create_group` · `add_to_group` · `remove_from_group` · `rename_group` · `delete_group` · `prune_group_members` | |
 
-Writes take the etag that was read, so an assistant never overwrites a newer edit from a phone. They go through the same validation as a phone's write, are pushed to the phones at once, and are git commits with `Requester: farvardin MCP (<token>)`, so every change can be seen and undone. The config keeps only each token's SHA-256.
+Writes take the etag that was read, so an assistant never overwrites a newer edit from a phone. They go through the same validation as a phone's write, are pushed to the phones at once, and are git commits with `Requester: farvardin MCP (<token>)`, so every change can be seen and undone. A photo set from a URL is fetched over HTTPS from public addresses only. The config keeps only each token's SHA-256.
 
 ## 🔄 Moving from Xandikos
 
