@@ -200,6 +200,34 @@ func TestPhotoPolicy(t *testing.T) {
 	}
 }
 
+// The guard reverts only a downscale of the stored photo: a new small
+// picture with the same shape as the stored one is a real change.
+func TestPhotoGuardTellsThumbnailFromNewPhoto(t *testing.T) {
+	t.Parallel()
+
+	policy := contact.PhotoPolicy{MaxSize: 720, Guard: true, Stabilize: true, ThumbnailSize: 128, Quality: 85}
+
+	big := mustParse(t, withPhoto(jpegOf(t, 720, 720, 100, 90)))
+
+	// A phone's thumbnail of the stored photo, compressed hard.
+	thumb := mustParse(t, withPhoto(jpegOf(t, 128, 128, 100, 40)))
+	if _, action := contact.ApplyPhotoPolicy(thumb, &big, policy); action != contact.PhotoGuarded {
+		t.Fatalf("thumbnail: action %q", action)
+	}
+
+	// A new square photo of something else, as small as a thumbnail.
+	fresh := withPhoto(jpegOf(t, 96, 96, 250, 90))
+
+	out, action := contact.ApplyPhotoPolicy(mustParse(t, fresh), &big, policy)
+	if action != contact.PhotoUnchanged || string(out.Encode()) != fresh {
+		t.Fatalf("new small photo: action %q", action)
+	}
+
+	if p, _ := out.Photo(); p.Width != 96 {
+		t.Fatalf("new small photo is %dpx", p.Width)
+	}
+}
+
 func withPhoto4(data string) string {
 	return "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:P\r\nPHOTO:data:image/jpeg;base64," + data + "\r\nEND:VCARD\r\n"
 }
