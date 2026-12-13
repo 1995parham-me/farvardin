@@ -1,0 +1,35 @@
+{{template "head" .}}
+<div class="pagehead"><h1>About</h1></div>
+<p class="muted">farvardin is a CardDAV and CalDAV server that keeps your contacts and calendars in git. Every change is a commit, so every earlier version can come back.</p>
+<div class="grid2 wide">
+  <section class="panel">
+    <h2>Build</h2>
+    {{template "aboutfields" .Build}}
+  </section>
+  <section class="panel">
+    <h2>Server</h2>
+    {{template "aboutfields" .Server}}
+  </section>
+  <section class="panel">
+    <h2>Collections</h2>
+    {{if .Collections}}
+    <dl class="fields">
+      {{range .Collections}}
+      <div><dt>{{.Kind}}</dt><dd dir="auto">{{.Name}} · {{.Objects}}{{if not .Changed.IsZero}} · <span class="muted" title="{{datetime .Changed}}">changed {{ago .Changed}}</span>{{end}}</dd></div>
+      {{end}}
+    </dl>
+    {{else}}<p class="empty">No collections.</p>{{end}}
+  </section>
+  <section class="panel">
+    <h2>Memory</h2>
+    {{template "aboutfields" .Usage}}
+  </section>
+</div>
+<p class="muted"><a href="https://github.com/1995parham-me/farvardin">Source</a> · <a href="https://github.com/1995parham-me/farvardin/blob/main/docs/ROADMAP.md">Roadmap</a> · <a href="https://github.com/1995parham-me/farvardin/issues">Issues</a> · <a href="https://github.com/1995parham-me/farvardin/blob/main/LICENSE">Apache-2.0</a>. The name is the first month of the Iranian year, the month of Nowruz.</p>
+{{template "foot" .}}
+
+{{define "aboutfields"}}<dl class="fields">
+  {{range .}}
+  <div><dt>{{.Label}}</dt><dd class="mono">{{.Value}}{{if .Copy}}<button class="ghost copy" type="button" data-copy="{{.Value}}" title="Copy">{{template "icon" "copy"}}</button>{{end}}</dd></div>
+  {{end}}
+</dl>{{end}}

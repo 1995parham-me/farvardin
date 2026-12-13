@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -100,7 +101,7 @@ func setupRegion(t *testing.T, region ...string) (*httptest.Server, *http.Client
 		t.Fatal(err)
 	}
 
-	ui, err := web.New(s, d.Cache(), d.Birthdays, web.Options{Prefix: "/ui", DAVPrefix: "", Sessions: sessions, Writer: d.WriteCard, Full: d.Full(), ThumbnailCacheBytes: 1 << 20, PhoneRegion: region, Deleter: d.DeleteObject}, log)
+	ui, err := web.New(s, d.Cache(), d.Birthdays, web.Options{Prefix: "/ui", DAVPrefix: "", Sessions: sessions, Writer: d.WriteCard, Full: d.Full(), ThumbnailCacheBytes: 1 << 20, PhoneRegion: region, Deleter: d.DeleteObject, Push: false, MCP: false}, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,6 +592,30 @@ func TestStale(t *testing.T) {
 	if !strings.Contains(only, "/ui/contacts/addressbook/b.vcf") || strings.Contains(only, "Cyrus") ||
 		!strings.Contains(rest, "/ui/contacts/addressbook/c.vcf") || strings.Contains(body, "Alice Example") {
 		t.Fatalf("stale page lists the wrong cards:\n%s", body)
+	}
+}
+
+func TestAbout(t *testing.T) {
+	t.Parallel()
+
+	srv, c, _ := setup(t)
+
+	resp, err := c.PostForm(srv.URL+"/ui/login", url.Values{"username": {"parham"}, "password": {"s3cret"}, "next": {"/ui/"}}) //nolint:noctx // test
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = resp.Body.Close()
+
+	status, body := get(t, c, srv.URL+"/ui/about")
+	if status != http.StatusOK {
+		t.Fatalf("about page: %d\n%s", status, body)
+	}
+
+	for _, want := range []string{"<h1>About</h1>", "Version", runtime.Version(), "DAV address", "Address book", "addressbook", "Heap in use", `href="/ui/about"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("about page has no %q", want)
+		}
 	}
 }
 

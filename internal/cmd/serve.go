@@ -253,7 +253,7 @@ func newUI(cfg config.Config, s *store.Store, d *dav.Handler, log *slog.Logger) 
 		}
 	}
 
-	ui, err := web.New(s, d.Cache(), d.Birthdays, web.Options{Prefix: uiPath, DAVPrefix: cfg.Server.Prefix, Sessions: sessions, Writer: d.WriteCard, Full: d.Full(), ThumbnailCacheBytes: cfg.Performance.ThumbnailCacheMB << 20, PhoneRegion: cfg.Contacts.PhoneRegion, Deleter: d.DeleteObject}, log)
+	ui, err := web.New(s, d.Cache(), d.Birthdays, web.Options{Prefix: uiPath, DAVPrefix: cfg.Server.Prefix, Sessions: sessions, Writer: d.WriteCard, Full: d.Full(), ThumbnailCacheBytes: cfg.Performance.ThumbnailCacheMB << 20, PhoneRegion: cfg.Contacts.PhoneRegion, Deleter: d.DeleteObject, Push: cfg.Push.Enabled, MCP: cfg.MCP.Enabled}, log)
 	if err != nil {
 		return nil, fmt.Errorf("ui: %w", err)
 	}

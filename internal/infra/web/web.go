@@ -1,7 +1,7 @@
 // Package web serves the browser UI: a dashboard, contacts with their
 // photos, change history and photo restore, a form to create, edit and
 // delete a contact, an agenda, and a report of cards that fail
-// validation. Pages are rendered on the server; a small script adds
+// validation, and an About page. Pages are rendered on the server; a small script adds
 // instant search, copy buttons and in-place form rows.
 package web
 
@@ -63,6 +63,10 @@ type Options struct {
 	// Deleter removes an object; with Writer it enables deleting a contact
 	// and merging duplicates.
 	Deleter func(kind store.Kind, col, name, ifMatch, requester string) error
+	// Push and MCP say whether WebDAV-Push and the MCP endpoint are on,
+	// for the About page.
+	Push bool
+	MCP  bool
 }
 
 // Handler is the UI http.Handler, mounted at Prefix.
@@ -82,6 +86,9 @@ type Handler struct {
 	thumbs    *thumbCache
 	lists     *listCache
 	edit      edits.Editor
+	push      bool
+	mcp       bool
+	started   time.Time
 }
 
 // New builds the UI.
@@ -90,6 +97,7 @@ func New(s *store.Store, parse Parser, birthdays BirthdaySource, opts Options, l
 		store: s, parse: parse, full: opts.Full, birthdays: birthdays, write: opts.Writer,
 		prefix: strings.TrimSuffix(opts.Prefix, "/"), davPrefix: strings.TrimSuffix(opts.DAVPrefix, "/"), region: opts.PhoneRegion,
 		sessions: opts.Sessions, log: log, tmpl: nil, mux: http.NewServeMux(),
+		push: opts.Push, mcp: opts.MCP, started: time.Now(),
 		thumbs: newThumbCache(opts.ThumbnailCacheBytes), lists: newListCache(),
 		edit: edits.Editor{
 			Store: s, Parse: edits.Parser(parse), Full: edits.Parser(opts.Full),
@@ -154,6 +162,7 @@ func New(s *store.Store, parse Parser, birthdays BirthdaySource, opts Options, l
 	h.mux.HandleFunc("POST "+p+"/duplicates/showall", h.showAllDuplicates)
 	h.mux.HandleFunc("GET "+p+"/deleted", h.deleted)
 	h.mux.HandleFunc("GET "+p+"/stale", h.stale)
+	h.mux.HandleFunc("GET "+p+"/about", h.about)
 	h.mux.HandleFunc("POST "+p+"/deleted/restore", h.restoreDeleted)
 	h.mux.HandleFunc("POST "+p+"/contacts/{book}/{name}/restore", h.restoreVersion)
 

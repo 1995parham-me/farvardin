@@ -88,6 +88,7 @@ Your phones sync contacts and calendars over CardDAV and CalDAV, and the server 
 - Per-contact **field-level history** and **photo history with Restore**
 - **Tidy**: lint with *Add country codes everywhere*, duplicates with merge, deleted contacts with restore, stale contacts
 - Restore any earlier version of a card; downloads in 3.0 / 4.0 / JSContact
+- **About**: the version and commit, the DAV and MCP addresses to copy, each collection with its size, and the memory in use
 - Its own login (JWT), in the [Naz](https://github.com/1995parham/naz.vim) palette, no external assets
 
 </td>
