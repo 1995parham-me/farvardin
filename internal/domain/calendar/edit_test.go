@@ -118,3 +118,23 @@ func TestReminders(t *testing.T) {
 		t.Fatal("an empty list must remove the alarms")
 	}
 }
+
+func TestEndOrderSkipsUnknownZones(t *testing.T) {
+	t.Parallel()
+
+	// 10:00 in a zone of +14:00 is 20:00 UTC the day before, so the end
+	// is an hour later; the TZID is no IANA name, so the start cannot be
+	// read in its zone and the order is not checked.
+	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:Custom Line Islands\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+1400\r\nTZOFFSETTO:+1400\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
+		"BEGIN:VEVENT\r\nUID:far\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;TZID=Custom Line Islands:20260101T100000\r\nDTEND:20251231T210000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+
+	cal, err := calendar.Parse([]byte(ics))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := calendar.Validate(cal, nil); err != nil {
+		t.Fatalf("an event in a zone farvardin does not know was refused: %v", err)
+	}
+}

@@ -200,12 +200,14 @@ func Validate(cal *Component, supported []string) (string, error) {
 	return uid, nil
 }
 
-// checkOrder rejects a DTEND before DTSTART (RFC 5545 3.8.2.2).
+// checkOrder rejects a DTEND before DTSTART (RFC 5545 3.8.2.2). A time
+// with a TZID that is no zone farvardin knows is read in time.Local, so
+// it is not compared: the order cannot be known.
 func checkOrder(m *Component) error {
 	sp, ok := m.Get("DTSTART")
 	ep, ok2 := m.Get("DTEND")
 
-	if !ok || !ok2 {
+	if !ok || !ok2 || !knownZone(sp) || !knownZone(ep) {
 		return nil
 	}
 
@@ -217,6 +219,18 @@ func checkOrder(m *Component) error {
 	}
 
 	return nil
+}
+
+// knownZone reports whether p has no TZID or one Zone knows.
+func knownZone(p vcf.Line) bool {
+	tz := firstValue(p.Param("TZID"))
+	if tz == "" {
+		return true
+	}
+
+	_, ok := Zone(tz)
+
+	return ok
 }
 
 // Summary describes one event or task for listings.
