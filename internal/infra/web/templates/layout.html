@@ -17,7 +17,7 @@
     <a href="{{ui "/"}}"{{if eq .Path (ui "/")}} aria-current="page"{{end}}>{{template "icon" "home"}}<span>Overview</span></a>
     {{range .Books}}<a href="{{ui "/contacts/"}}{{.Name}}/"{{if eq $.Path (printf "%s/contacts/%s/" $.Prefix .Name)}} aria-current="page"{{end}}>{{template "icon" "users"}}<span>Contacts{{if gt (len $.Books) 1}} · {{.Name}}{{end}}</span></a>{{end}}
     {{range .Calendars}}<a href="{{ui "/calendars/"}}{{.}}/"{{if eq $.Path (printf "%s/calendars/%s/" $.Prefix .)}} aria-current="page"{{end}}>{{template "icon" "calendar"}}<span>{{.}}</span></a>{{end}}
-    <a href="{{ui "/lint"}}"{{if or (eq .Path (ui "/lint")) (eq .Path (ui "/duplicates")) (eq .Path (ui "/deleted"))}} aria-current="page"{{end}}>{{template "icon" "check"}}<span>Tidy</span></a>
+    <a href="{{ui "/lint"}}"{{if or (eq .Path (ui "/lint")) (eq .Path (ui "/duplicates")) (eq .Path (ui "/deleted")) (eq .Path (ui "/stale"))}} aria-current="page"{{end}}>{{template "icon" "check"}}<span>Tidy</span></a>
   </nav>
   {{with index .Books 0}}<form class="search" method="get" action="{{ui "/contacts/"}}{{.Name}}/" role="search">
     {{template "icon" "search"}}<input type="search" name="q" placeholder="Search contacts" aria-label="Search contacts" data-hotkey="/" autocomplete="off"><kbd>/</kbd>
@@ -38,6 +38,7 @@
   <a class="chip{{if eq .Path (ui "/lint")}} on{{end}}" href="{{ui "/lint"}}">Lint</a>
   <a class="chip{{if eq .Path (ui "/duplicates")}} on{{end}}" href="{{ui "/duplicates"}}">Duplicates</a>
   <a class="chip{{if eq .Path (ui "/deleted")}} on{{end}}" href="{{ui "/deleted"}}">Deleted</a>
+  <a class="chip{{if eq .Path (ui "/stale")}} on{{end}}" href="{{ui "/stale"}}">Stale</a>
 </nav>{{end}}
 
 {{define "avatar"}}{{if .HasPhoto}}<img class="avatar" loading="lazy" decoding="async" width="48" height="48" src="{{ui "/photo/"}}{{.Book}}/{{.File}}?s=96&amp;v={{.ETag}}" alt="">{{else}}<span class="avatar h{{hue .Name}}" aria-hidden="true">{{initials .Name}}</span>{{end}}{{end}}

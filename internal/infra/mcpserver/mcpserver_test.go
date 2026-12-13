@@ -340,3 +340,97 @@ func TestTidyTools(t *testing.T) {
 		t.Fatalf("mark not duplicates: %s %+v", msg, marked)
 	}
 }
+
+func TestContactFieldEdits(t *testing.T) {
+	t.Parallel()
+
+	b, s := backend(t)
+	b.PhoneRegion = []string{"IR"}
+	cs := connect(t, b)
+
+	book, _ := s.Collection(store.AddressBook, "addressbook")
+
+	// A 4.0 card from DAVx5, with a line no tool knows.
+	const vcard = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:v\r\nFN:Vida\r\nN:;Vida;;;\r\nTEL;TYPE=cell:+989121111111\r\nTEL;TYPE=work:+989122222222\r\nX-DAVX5-THING;x=1:keep me\r\nEND:VCARD\r\n"
+	if _, _, err := book.Put("v.vcf", []byte(vcard), store.Condition{}, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, isErr, msg := call[ContactDetail](t, cs, "update_contact", map[string]any{
+		"id": "v.vcf", "birthday": "--05-20", "anniversary": "2015-09-01",
+		"dates":         []map[string]string{{"value": "2020-01-02", "type": "Moved"}},
+		"addresses":     []map[string]string{{"street": "Calle Mayor 1", "locality": "Madrid", "postal_code": "28013", "country": "Spain", "type": "home"}},
+		"related":       []map[string]string{{"name": "Reza", "type": "spouse"}},
+		"categories":    []string{"Family"},
+		"nicknames":     []string{"Vi", "V"},
+		"add_phones":    []map[string]string{{"value": "0935 111 2233", "type": "Irancell"}},
+		"remove_phones": []string{"0912 222 2222"},
+		"add_emails":    []map[string]string{{"value": "vida@example.com"}},
+	})
+	if isErr {
+		t.Fatalf("update: %s", msg)
+	}
+
+	if got.Birthday != "--05-20" || got.Anniversary != "2015-09-01" || len(got.Dates) != 3 ||
+		len(got.AddressesFull) != 1 || got.AddressesFull[0].Locality != "Madrid" || got.AddressesFull[0].Type != "home" ||
+		len(got.Related) != 1 || got.Related[0].Type != "spouse" || strings.Join(got.Categories, ",") != "Family" ||
+		strings.Join(got.Nicknames, ",") != "Vi,V" || strings.Join(got.Phones, ",") != "+989121111111,+989351112233" || len(got.Emails) != 1 {
+		t.Fatalf("detail: %+v", got)
+	}
+
+	data, _, _ := book.Read("v.vcf")
+	for _, w := range []string{
+		"BDAY:--0520\r\n", "ANNIVERSARY:20150901\r\n", "ADR;TYPE=home:;;Calle Mayor 1;Madrid;;28013;Spain\r\n",
+		"RELATED;VALUE=text;TYPE=spouse:Reza\r\n", "X-DAVX5-THING;x=1:keep me\r\n", "item2.TEL:+989351112233\r\nitem2.X-ABLabel:Irancell\r\n",
+	} {
+		if !strings.Contains(string(data), w) {
+			t.Fatalf("missing %q in\n%s", w, data)
+		}
+	}
+
+	// A number the card does not have, a bad date, or a list with its own
+	// add are refused, and nothing is written.
+	for _, args := range []map[string]any{
+		{"id": "v.vcf", "remove_phones": []string{"+34 600 000 000"}},
+		{"id": "v.vcf", "anniversary": "2015-02-30"},
+		{"id": "v.vcf", "phones": []map[string]string{{"value": "+1"}}, "add_phones": []map[string]string{{"value": "+2"}}},
+		{"id": "v.vcf", "dates": []map[string]string{{"value": "2020-01-01", "type": "Anniversary"}}},
+	} {
+		if _, isErr, _ := call[ContactDetail](t, cs, "update_contact", args); !isErr {
+			t.Fatalf("%v went through", args)
+		}
+	}
+
+	if after, _, _ := book.Read("v.vcf"); string(after) != string(data) {
+		t.Fatal("a refused update changed the card")
+	}
+}
+
+func TestStaleContacts(t *testing.T) {
+	t.Parallel()
+
+	b, s := backend(t)
+	cs := connect(t, b)
+
+	book, _ := s.Collection(store.AddressBook, "addressbook")
+
+	for name, data := range map[string]string{
+		"a.vcf": "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Arash\r\nN:;Arash;;;\r\nTEL:+989123456789\r\nEND:VCARD\r\n",
+		"b.vcf": "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:b\r\nFN:Bita\r\nN:;Bita;;;\r\nEND:VCARD\r\n",
+		"c.vcf": "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c\r\nFN:Cyrus\r\nN:;Cyrus;;;\r\nORG:Kubit\r\nEND:VCARD\r\n",
+	} {
+		if _, _, err := book.Put(name, []byte(data), store.Condition{}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, isErr, msg := call[StaleOut](t, cs, "stale_contacts", map[string]any{})
+	if isErr || out.OnlyNameCount != 1 || out.OnlyName[0].ID != "b.vcf" || out.OnlyName[0].LastChanged == "" ||
+		out.NoPhoneOrEmailCount != 1 || out.NoPhoneOrEmail[0].Name != "Cyrus" || out.UnchangedCount != 0 || out.Years != 5 {
+		t.Fatalf("stale: %s %+v", msg, out)
+	}
+
+	if out, _, _ := call[StaleOut](t, cs, "stale_contacts", map[string]any{"limit": 1, "years": 1}); len(out.OnlyName) != 1 || out.Years != 1 {
+		t.Fatalf("stale with limit: %+v", out)
+	}
+}

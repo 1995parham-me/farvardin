@@ -65,6 +65,7 @@ footer { text-align: center; color: var(--faint); font-size: .8rem; padding: 2re
 footer span { font-family: var(--mono); color: var(--muted); }
 
 /* building blocks */
+.stale { display: grid; gap: 1rem; }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.1rem 1.2rem; min-width: 0; }
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 1rem; }
 .grid2.wide { margin: 1rem 0; }

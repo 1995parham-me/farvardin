@@ -560,3 +560,36 @@ func TestLoginLockoutHoldsUnderParallelRequests(t *testing.T) {
 		t.Fatalf("right password after the lockout: %v", err)
 	}
 }
+
+func TestStale(t *testing.T) {
+	t.Parallel()
+
+	srv, c, book := setup(t)
+
+	for name, data := range map[string]string{
+		"b.vcf": "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:b\r\nFN:Bita Bare\r\nN:;Bita Bare;;;\r\nEND:VCARD\r\n",
+		"c.vcf": "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c\r\nFN:Cyrus Noted\r\nN:;Cyrus Noted;;;\r\nNOTE:met in Lisbon\r\nEND:VCARD\r\n",
+	} {
+		if _, _, err := book.Put(name, []byte(data), store.Condition{}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	resp, err := c.PostForm(srv.URL+"/ui/login", url.Values{"username": {"parham"}, "password": {"s3cret"}, "next": {"/ui/"}}) //nolint:noctx // test
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = resp.Body.Close()
+
+	status, body := get(t, c, srv.URL+"/ui/stale?years=3")
+	if status != http.StatusOK || !strings.Contains(body, "Unchanged for 3 years") {
+		t.Fatalf("stale page: %d\n%s", status, body)
+	}
+
+	only, rest, _ := strings.Cut(body, "No phone or email")
+	if !strings.Contains(only, "/ui/contacts/addressbook/b.vcf") || strings.Contains(only, "Cyrus") ||
+		!strings.Contains(rest, "/ui/contacts/addressbook/c.vcf") || strings.Contains(body, "Alice Example") {
+		t.Fatalf("stale page lists the wrong cards:\n%s", body)
+	}
+}

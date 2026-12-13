@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/1995parham-me/farvardin/internal/domain/contact"
 	"github.com/1995parham-me/farvardin/internal/infra/dav"
@@ -239,5 +240,52 @@ func TestNotSame(t *testing.T) {
 
 	if _, hidden, _ := e.Duplicates("addressbook"); hidden != 0 {
 		t.Fatalf("still hidden: %d", hidden)
+	}
+}
+
+func TestStale(t *testing.T) {
+	t.Parallel()
+
+	e, _ := setup(t)
+
+	a := put(t, e, "a.vcf", vcard("a", "Arash", "TEL:+989123456789"), "")
+	put(t, e, "b.vcf", vcard("b", "Bita"), "")
+	put(t, e, "c.vcf", vcard("c", "Cyrus", "NOTE:met in Lisbon"), "")
+	put(t, e, "g.vcf", vcard("g", "Family", "X-ADDRESSBOOKSERVER-KIND:group"), "")
+
+	names := func(cards []edits.StaleCard) string {
+		out := make([]string, 0, len(cards))
+		for _, c := range cards {
+			out = append(out, c.ID)
+		}
+
+		return strings.Join(out, ",")
+	}
+
+	now := time.Now()
+
+	rep, err := e.Stale("addressbook", 0, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if names(rep.OnlyName) != "b.vcf" || names(rep.NoPhoneOrEmail) != "c.vcf" || len(rep.Unchanged) != 0 || rep.Years != edits.DefaultStaleYears {
+		t.Fatalf("report now: %+v", rep)
+	}
+
+	// Ten years on, every card is unchanged for five; the oldest comes first.
+	put(t, e, "a.vcf", vcard("a", "Arash", "TEL:+989123456780"), a)
+
+	rep, err = e.Stale("addressbook", 5, now.AddDate(10, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(rep.Unchanged) != 3 || rep.Unchanged[0].Changed.IsZero() || rep.Unchanged[2].Changed.Before(rep.Unchanged[0].Changed) {
+		t.Fatalf("report in ten years: %+v", rep)
+	}
+
+	if rep, _ := e.Stale("addressbook", 11, now.AddDate(10, 0, 0)); len(rep.Unchanged) != 0 {
+		t.Fatalf("report for eleven years: %+v", rep)
 	}
 }

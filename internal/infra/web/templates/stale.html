@@ -1,0 +1,22 @@
+{{template "head" .}}
+<div class="pagehead"><h1>Stale <span class="count">{{.Total}}</span></h1></div>
+{{template "tidytabs" .}}
+<p class="muted">Cards worth a look: they hold only a name, give no way to reach the person, or have not changed in {{.Years}} years (<a href="{{ui "/stale"}}?years=2">2</a> · <a href="{{ui "/stale"}}?years=5">5</a> · <a href="{{ui "/stale"}}?years=10">10</a>). Nothing here changes a card.</p>
+<div class="stale">
+{{range .Sections}}
+<section class="panel">
+  <h2>{{.Title}} <span class="count">{{.Total}}</span></h2>
+  {{if .Cards}}
+  <p class="muted">{{.Note}}{{if gt .Total (len .Cards)}} The first {{len .Cards}} are shown.{{end}}</p>
+  <ul class="list">
+    {{range .Cards}}
+    <li><a class="row" href="{{ui "/contacts/"}}{{.Book}}/{{.ID}}"><span class="avatar h{{hue .Display}}" aria-hidden="true">{{initials .Display}}</span>
+      <span class="grow"><span class="name" dir="auto">{{.Display}}</span></span>
+      {{if not .Changed.IsZero}}<span class="muted mono" title="{{datetime .Changed}}">{{ago .Changed}}</span>{{end}}</a></li>
+    {{end}}
+  </ul>
+  {{else}}<p class="empty good">{{template "icon" "check"}}None.</p>{{end}}
+</section>
+{{end}}
+</div>
+{{template "foot" .}}

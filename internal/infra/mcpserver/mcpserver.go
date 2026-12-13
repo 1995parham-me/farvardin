@@ -142,7 +142,7 @@ func (t tools) register(s *mcp.Server) {
 	mcp.AddTool(s, tool("search_contacts", "Find contacts by name, nickname, organization, email or phone (any part; phone digits match regardless of formatting), optionally only the members of one group. Returns summaries with ids and each contact's groups. Group cards are not listed; list_groups does that.", readOnly()), t.searchContacts)
 	mcp.AddTool(s, tool("get_contact", "Read one contact by id: every field, and optionally the raw vCard (3.0 as stored, or converted to 4.0) or JSContact.", readOnly()), t.getContact)
 	mcp.AddTool(s, tool("create_contact", "Create a contact. Search first to avoid a duplicate.", writes(false)), t.createContact)
-	mcp.AddTool(s, tool("update_contact", "Change fields of a contact. Only the fields you pass change; a list field you pass (phones, emails, urls) replaces the whole list. Pass the etag from get_contact to avoid overwriting a newer edit from a phone. A whole vCard must keep the contact's UID; when it has no photo, the stored photo is kept (set_contact_photo removes a photo), and a thumbnail of the stored photo does not replace it.", writes(false)), t.updateContact)
+	mcp.AddTool(s, tool("update_contact", "Change fields of a contact. Only the fields you pass change; a list field you pass (phones, emails, urls, addresses, dates, related, categories, nicknames) replaces the whole list, while add_phones, remove_phones, add_emails, remove_emails, add_urls and remove_urls change one value and keep the rest. Pass the etag from get_contact to avoid overwriting a newer edit from a phone. A whole vCard must keep the contact's UID; when it has no photo, the stored photo is kept (set_contact_photo removes a photo), and a thumbnail of the stored photo does not replace it.", writes(false)), t.updateContact)
 	mcp.AddTool(s, tool("delete_contact", "Delete a contact (it stays in git history) and take it out of the groups that name it; restore_contact puts it back in them. Pass the etag you read.", writes(true)), t.deleteContact)
 	mcp.AddTool(s, tool("contact_history", "List the changes of a contact, newest first: when, which device, and the revision id of each.", readOnly()), t.contactHistory)
 	mcp.AddTool(s, tool("restore_contact_photo", "Put back the photo a contact had at an earlier revision (from contact_history), for example a full photo a phone replaced with a thumbnail.", writes(false)), t.restorePhoto)
@@ -350,6 +350,12 @@ type ContactDetail struct {
 	Dates      []Labelled `json:"dates,omitempty"`
 	Issues     []string   `json:"issues,omitempty"`
 	Data       string     `json:"data,omitempty"`
+
+	Nicknames     []string  `json:"nicknames,omitempty"`
+	Categories    []string  `json:"categories,omitempty"`
+	Anniversary   string    `json:"anniversary,omitempty"`
+	AddressesFull []Address `json:"addresses_full,omitempty"`
+	Related       []Related `json:"related,omitempty"`
 }
 
 func labelled(vals []contact.Value) []Labelled {
@@ -405,6 +411,7 @@ func (t tools) detail(book string, obj store.Object, c contact.Card) ContactDeta
 		GivenName:      n.Given, FamilyName: n.Family, Nickname: c.Value("NICKNAME"), Title: c.Value("TITLE"), Note: c.Value("NOTE"),
 		PhonesFull: labelled(c.Values("TEL")), EmailsFull: labelled(c.Values("EMAIL")), URLs: labelled(c.Values("URL")),
 		Addresses: labelled(c.Values("ADR")), Dates: nil, Issues: nil, Data: "",
+		Nicknames: c.Nicknames(), Categories: c.Categories(), Anniversary: "", AddressesFull: nil, Related: nil,
 	}
 
 	for _, dt := range c.Dates() {
@@ -413,7 +420,22 @@ func (t tools) detail(book string, obj store.Object, c contact.Card) ContactDeta
 			kind = dt.Label
 		}
 
+		if dt.Kind == contact.Anniversary {
+			d.Anniversary = dateString(dt)
+		}
+
 		d.Dates = append(d.Dates, Labelled{Value: dateString(dt), Type: kind})
+	}
+
+	for _, a := range c.Addresses() {
+		d.AddressesFull = append(d.AddressesFull, Address{
+			Street: a.Street, Locality: a.Locality, Region: a.Region, PostalCode: a.PostalCode, Country: a.Country,
+			POBox: a.POBox, Extended: a.Extended, Type: a.Type,
+		})
+	}
+
+	for _, r := range c.RelatedPeople() {
+		d.Related = append(d.Related, Related{Name: r.Name, Type: r.Type})
 	}
 
 	for _, i := range contact.Lint(c, region) {
@@ -456,19 +478,49 @@ func (t tools) getContact(_ context.Context, _ *mcp.CallToolRequest, in GetConta
 	return nil, d, nil
 }
 
+// Address is a postal address.
+type Address struct {
+	Street     string `json:"street,omitempty"`
+	Locality   string `json:"locality,omitempty"    jsonschema:"the city or town"`
+	Region     string `json:"region,omitempty"      jsonschema:"the state or province"`
+	PostalCode string `json:"postal_code,omitempty"`
+	Country    string `json:"country,omitempty"`
+	POBox      string `json:"po_box,omitempty"`
+	Extended   string `json:"extended,omitempty"    jsonschema:"the apartment or suite"`
+	Type       string `json:"type,omitempty"        jsonschema:"home, work, or a free label"`
+}
+
+// Related is a related person.
+type Related struct {
+	Name string `json:"name"           jsonschema:"the person's name"`
+	Type string `json:"type,omitempty" jsonschema:"spouse, child, parent, sibling, friend, mother, father, assistant, manager, ... or a free label"`
+}
+
 // ContactFields are the settable fields; nil means "leave as it is".
 type ContactFields struct {
 	FullName     *string    `json:"full_name,omitempty"`
 	GivenName    *string    `json:"given_name,omitempty"`
 	FamilyName   *string    `json:"family_name,omitempty"`
 	Nickname     *string    `json:"nickname,omitempty"`
+	Nicknames    []string   `json:"nicknames,omitempty"     jsonschema:"replaces every nickname; an empty list removes them"`
 	Organization *string    `json:"organization,omitempty"`
 	Title        *string    `json:"title,omitempty"`
 	Note         *string    `json:"note,omitempty"`
-	Birthday     *string    `json:"birthday,omitempty"     jsonschema:"YYYY-MM-DD, or --MM-DD without a year; empty string removes it"`
-	Phones       []Labelled `json:"phones,omitempty"       jsonschema:"replaces every phone"`
-	Emails       []Labelled `json:"emails,omitempty"       jsonschema:"replaces every email"`
-	URLs         []Labelled `json:"urls,omitempty"         jsonschema:"replaces every link"`
+	Birthday     *string    `json:"birthday,omitempty"      jsonschema:"YYYY-MM-DD, or --MM-DD without a year; empty string removes it"`
+	Anniversary  *string    `json:"anniversary,omitempty"   jsonschema:"YYYY-MM-DD, or --MM-DD without a year; empty string removes it"`
+	Dates        []Labelled `json:"dates,omitempty"         jsonschema:"replaces the other labelled dates (not the birthday or the anniversary): value YYYY-MM-DD or --MM-DD, type the label"`
+	Addresses    []Address  `json:"addresses,omitempty"     jsonschema:"replaces every address; an empty list removes them"`
+	Related      []Related  `json:"related,omitempty"       jsonschema:"replaces every related person; an empty list removes them"`
+	Categories   []string   `json:"categories,omitempty"    jsonschema:"replaces every category; an empty list removes them"`
+	Phones       []Labelled `json:"phones,omitempty"        jsonschema:"replaces every phone"`
+	Emails       []Labelled `json:"emails,omitempty"        jsonschema:"replaces every email"`
+	URLs         []Labelled `json:"urls,omitempty"          jsonschema:"replaces every link"`
+	AddPhones    []Labelled `json:"add_phones,omitempty"    jsonschema:"phones to add; one the contact has already is skipped"`
+	RemovePhones []string   `json:"remove_phones,omitempty" jsonschema:"phone numbers to remove, in any format"`
+	AddEmails    []Labelled `json:"add_emails,omitempty"    jsonschema:"emails to add; one the contact has already is skipped"`
+	RemoveEmails []string   `json:"remove_emails,omitempty" jsonschema:"email addresses to remove"`
+	AddURLs      []Labelled `json:"add_urls,omitempty"      jsonschema:"links to add; one the contact has already is skipped"`
+	RemoveURLs   []string   `json:"remove_urls,omitempty"   jsonschema:"links to remove"`
 }
 
 func toLabelled(in []Labelled) []contact.Labelled {
@@ -480,13 +532,74 @@ func toLabelled(in []Labelled) []contact.Labelled {
 	return out
 }
 
+// check refuses fields that contradict each other.
+func (f ContactFields) check() error {
+	switch {
+	case f.Nickname != nil && f.Nicknames != nil:
+		return fmt.Errorf("%w: pass nickname or nicknames, not both", ErrBadInput)
+	case f.Phones != nil && (f.AddPhones != nil || f.RemovePhones != nil):
+		return fmt.Errorf("%w: pass phones, or add_phones and remove_phones, not both", ErrBadInput)
+	case f.Emails != nil && (f.AddEmails != nil || f.RemoveEmails != nil):
+		return fmt.Errorf("%w: pass emails, or add_emails and remove_emails, not both", ErrBadInput)
+	case f.URLs != nil && (f.AddURLs != nil || f.RemoveURLs != nil):
+		return fmt.Errorf("%w: pass urls, or add_urls and remove_urls, not both", ErrBadInput)
+	case slices.ContainsFunc(f.Dates, func(d Labelled) bool { return strings.EqualFold(strings.TrimSpace(d.Type), "anniversary") }):
+		return fmt.Errorf("%w: set the anniversary with the anniversary field, not in dates", ErrBadInput)
+	}
+
+	return nil
+}
+
 func apply(c *contact.Card, f ContactFields, region []string) error {
+	if err := f.check(); err != nil {
+		return err
+	}
+
+	applyText(c, f)
+
+	if err := applyDates(c, f); err != nil {
+		return fmt.Errorf("%w: %w", ErrBadInput, err)
+	}
+
+	if f.Addresses != nil {
+		addrs := make([]contact.Address, 0, len(f.Addresses))
+		for _, a := range f.Addresses {
+			addrs = append(addrs, contact.Address{
+				POBox: a.POBox, Extended: a.Extended, Street: a.Street, Locality: a.Locality, Region: a.Region,
+				PostalCode: a.PostalCode, Country: a.Country, Type: a.Type,
+			})
+		}
+
+		c.SetAddresses(addrs)
+	}
+
+	if f.Related != nil {
+		people := make([]contact.Related, 0, len(f.Related))
+		for _, r := range f.Related {
+			people = append(people, contact.Related{Name: r.Name, Type: r.Type})
+		}
+
+		c.SetRelated(people)
+	}
+
+	if f.Categories != nil {
+		c.SetCategories(f.Categories)
+	}
+
+	return applyLists(c, f, region)
+}
+
+func applyText(c *contact.Card, f ContactFields) {
 	if f.FullName != nil || f.GivenName != nil || f.FamilyName != nil {
 		c.SetName(deref(f.FullName), deref(f.GivenName), deref(f.FamilyName))
 	}
 
 	if f.Nickname != nil {
 		c.SetText("NICKNAME", *f.Nickname)
+	}
+
+	if f.Nicknames != nil {
+		c.SetNicknames(f.Nicknames)
 	}
 
 	if f.Organization != nil {
@@ -504,38 +617,46 @@ func apply(c *contact.Card, f ContactFields, region []string) error {
 	if f.Note != nil {
 		c.SetText("NOTE", *f.Note)
 	}
+}
 
+func applyDates(c *contact.Card, f ContactFields) error {
 	if f.Birthday != nil {
-		b := strings.TrimSpace(*f.Birthday)
-		if b != "" {
-			if _, ok := contact.ParseDate(b); !ok {
-				return fmt.Errorf("%w: birthday %q is not YYYY-MM-DD or --MM-DD", ErrBadInput, b)
-			}
-		}
-
-		c.Replace("BDAY", nil)
-
-		if b != "" {
-			if d, _ := contact.ParseDate(b); d.Year == 0 {
-				// vCard 3.0 has no year-less date; write Apple's form.
-				c.Replace("BDAY", []vcf.Line{{Group: "", Name: "BDAY", Params: []vcf.Param{{Name: "X-APPLE-OMIT-YEAR", Values: []string{"1604"}, Spelling: ""}}, Value: fmt.Sprintf("1604-%02d-%02d", int(d.Month), d.Day), Spelling: ""}})
-			} else {
-				c.Replace("BDAY", []vcf.Line{{Group: "", Name: "BDAY", Params: nil, Value: b, Spelling: ""}})
-			}
+		if err := c.SetBirthday(*f.Birthday); err != nil {
+			return fmt.Errorf("birthday %w", err)
 		}
 	}
 
-	if f.Phones != nil {
-		phones := toLabelled(f.Phones)
-		for i := range phones {
-			// The assistant's numbers go in as E.164 when they can be read;
-			// a phone that wrote a number its own way keeps it.
-			if e164, ok := contact.NormalizeTel(phones[i].Value, region); ok {
-				phones[i].Value = e164
-			}
+	if f.Anniversary != nil {
+		if err := c.SetAnniversary(*f.Anniversary); err != nil {
+			return fmt.Errorf("anniversary %w", err)
 		}
+	}
 
-		c.SetLabelled("TEL", phones)
+	if f.Dates != nil {
+		if err := c.SetOtherDates(toLabelled(f.Dates)); err != nil {
+			return fmt.Errorf("date %w", err)
+		}
+	}
+
+	return nil
+}
+
+// e164 writes the assistant's numbers as E.164 when they can be read; a
+// phone that wrote a number its own way keeps it.
+func e164(in []Labelled, region []string) []contact.Labelled {
+	phones := toLabelled(in)
+	for i := range phones {
+		if n, ok := contact.NormalizeTel(phones[i].Value, region); ok {
+			phones[i].Value = n
+		}
+	}
+
+	return phones
+}
+
+func applyLists(c *contact.Card, f ContactFields, region []string) error {
+	if f.Phones != nil {
+		c.SetLabelled("TEL", e164(f.Phones, region))
 	}
 
 	if f.Emails != nil {
@@ -544,6 +665,22 @@ func apply(c *contact.Card, f ContactFields, region []string) error {
 
 	if f.URLs != nil {
 		c.SetLabelled("URL", toLabelled(f.URLs))
+	}
+
+	for _, e := range []struct {
+		prop, what string
+		remove     []string
+		add        []contact.Labelled
+	}{
+		{"TEL", "phone", f.RemovePhones, e164(f.AddPhones, region)},
+		{"EMAIL", "email", f.RemoveEmails, toLabelled(f.AddEmails)},
+		{"URL", "link", f.RemoveURLs, toLabelled(f.AddURLs)},
+	} {
+		if missing := c.RemoveValues(e.prop, e.remove, region); len(missing) > 0 {
+			return fmt.Errorf("%w: %s %s: %w", ErrBadInput, e.what, strings.Join(missing, ", "), contact.ErrNotOnCard)
+		}
+
+		c.AddLabelled(e.prop, e.add, region)
 	}
 
 	return nil

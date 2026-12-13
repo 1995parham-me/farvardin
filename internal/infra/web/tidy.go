@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/1995parham-me/farvardin/internal/domain/contact"
 	"github.com/1995parham-me/farvardin/internal/infra/edits"
@@ -14,8 +15,8 @@ import (
 )
 
 // The tidy pages: duplicates (with merge), deleted contacts (with
-// restore), fixing every phone number at once, and restoring a card's
-// earlier version. Every write goes through h.edit, the same code MCP
+// restore), fixing every phone number at once, restoring a card's
+// earlier version, and the read-only report of stale cards. Every write goes through h.edit, the same code MCP
 // uses.
 
 func (h *Handler) requester(r *http.Request) string {
@@ -354,4 +355,63 @@ func (h *Handler) fixable() (int, int) {
 	}
 
 	return cards, numbers
+}
+
+// staleSection is one list of the stale page.
+type staleSection struct {
+	Title, Note string
+	Cards       []staleRow
+	Total       int
+}
+
+type staleRow struct {
+	edits.StaleCard
+
+	Book string
+}
+
+// staleShown bounds each list of the stale page; the heading counts all.
+const staleShown = 200
+
+// stale lists the cards with only a name, those with no phone and no
+// email, and those not changed in ?years= years (default 5). It only
+// reads.
+func (h *Handler) stale(w http.ResponseWriter, r *http.Request) {
+	years, _ := strconv.Atoi(r.URL.Query().Get("years"))
+	if years <= 0 || years > 100 {
+		years = edits.DefaultStaleYears
+	}
+
+	only := staleSection{Title: "Only a name", Note: "Nothing on the card but its name.", Cards: nil, Total: 0}
+	unreachable := staleSection{Title: "No phone or email", Note: "There is more than a name, but no way to call or write.", Cards: nil, Total: 0}
+	old := staleSection{Title: "Unchanged for " + strconv.Itoa(years) + " years", Note: "Not changed since, by any phone, the web UI or MCP; oldest first.", Cards: nil, Total: 0}
+
+	add := func(s *staleSection, book string, cards []edits.StaleCard) {
+		s.Total += len(cards)
+		for _, c := range cards {
+			if len(s.Cards) < staleShown {
+				s.Cards = append(s.Cards, staleRow{StaleCard: c, Book: book})
+			}
+		}
+	}
+
+	now := time.Now()
+
+	for _, book := range h.store.Collections(store.AddressBook) {
+		rep, err := h.edit.Stale(book.Name(), years, now)
+		if err != nil {
+			h.log.Warn("stale report", "book", book.Name(), "error", err)
+
+			continue
+		}
+
+		add(&only, book.Name(), rep.OnlyName)
+		add(&unreachable, book.Name(), rep.NoPhoneOrEmail)
+		add(&old, book.Name(), rep.Unchanged)
+	}
+
+	h.render(w, r, "stale.html", map[string]any{
+		"Title": "Stale", "Sections": []staleSection{only, unreachable, old}, "Years": years, "Shown": staleShown,
+		"Total": only.Total + unreachable.Total + old.Total,
+	})
 }
