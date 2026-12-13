@@ -361,3 +361,43 @@ func TestContactForm(t *testing.T) {
 		t.Fatalf("created card:\n%s", got)
 	}
 }
+
+func TestContactFormBirthdayInVCard4(t *testing.T) {
+	t.Parallel()
+
+	e, book := setup(t)
+	card := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:v4\r\nFN:Sara\r\nN:;Sara;;;\r\nEND:VCARD\r\n"
+	etag := put(t, e, "v4.vcf", card, "")
+
+	data, _ := contact.Parse([]byte(read(t, book, "v4.vcf")))
+	f := edits.FormOf(data)
+
+	f.Birthday = "--03-16"
+
+	etag, err := e.Update("addressbook", "v4.vcf", etag, f, who)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := read(t, book, "v4.vcf")
+	if !strings.Contains(got, "BDAY:--0316\r\n") || strings.Contains(got, "1604") {
+		t.Fatalf("a birthday without a year is not in the vCard 4.0 form:\n%s", got)
+	}
+
+	f.Birthday = "1990-03-16"
+
+	etag, err = e.Update("addressbook", "v4.vcf", etag, f, who)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := read(t, book, "v4.vcf"); !strings.Contains(got, "BDAY:19900316\r\n") {
+		t.Fatalf("a birthday is not in the vCard 4.0 form:\n%s", got)
+	}
+
+	// A day the month does not have is refused, not dropped.
+	f.Birthday = "1990-02-30"
+	if _, err := e.Update("addressbook", "v4.vcf", etag, f, who); !errors.Is(err, edits.ErrBadInput) {
+		t.Fatalf("1990-02-30: %v", err)
+	}
+}

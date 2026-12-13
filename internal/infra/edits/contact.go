@@ -137,8 +137,8 @@ func (f Form) check() error {
 	}
 
 	if f.Birthday != "" {
-		if _, ok := contact.ParseDate(f.Birthday); !ok {
-			return fmt.Errorf("%w: birthday %q is not YYYY-MM-DD or --MM-DD", ErrBadInput, f.Birthday)
+		if _, err := contact.ReadDate(f.Birthday); err != nil {
+			return fmt.Errorf("%w: birthday %w", ErrBadInput, err)
 		}
 	}
 
@@ -181,7 +181,9 @@ func (f Form) apply(c *contact.Card, old Form, regions []string) {
 	}
 
 	if f.Birthday != old.Birthday {
-		setBirthday(c, f.Birthday)
+		// check has read the date; SetBirthday writes the form of the
+		// card's version (Apple's 1604 year in 3.0, --MMDD in 4.0).
+		_ = c.SetBirthday(f.Birthday)
 	}
 
 	if !slices.Equal(f.Phones, old.Phones) {
@@ -239,27 +241,6 @@ func setOrganization(c *contact.Card, org string) {
 
 	l.Value = strings.Join(parts, ";")
 	c.Replace("ORG", []vcf.Line{l})
-}
-
-// setBirthday writes BDAY; a date without a year in Apple's form, as
-// vCard 3.0 has none.
-func setBirthday(c *contact.Card, b string) {
-	c.Replace("BDAY", nil)
-
-	d, ok := contact.ParseDate(b)
-	if !ok {
-		return
-	}
-
-	if d.Year == 0 {
-		l := plain("BDAY", fmt.Sprintf("1604-%02d-%02d", int(d.Month), d.Day))
-		l.SetParam("X-APPLE-OMIT-YEAR", "1604")
-		c.Replace("BDAY", []vcf.Line{l})
-
-		return
-	}
-
-	c.Replace("BDAY", []vcf.Line{plain("BDAY", dateString(d))})
 }
 
 // Create stores a new contact with the fields of the form and returns its
