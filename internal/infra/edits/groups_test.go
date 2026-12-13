@@ -135,3 +135,21 @@ func TestPruneMembers(t *testing.T) {
 		t.Fatalf("after prune: %s", got)
 	}
 }
+
+// Remove, the web UI's delete, takes the card out of its groups too.
+func TestRemoveLeavesGroups(t *testing.T) {
+	t.Parallel()
+
+	e, book := setup(t)
+	ka := put(t, e, "a.vcf", vcard("urn:uuid:a", "Ali"), "")
+	put(t, e, "b.vcf", vcard("b", "Bita"), "")
+	put(t, e, "family.vcf", group("family", "Family", "a", "b"), "")
+
+	if err := e.Remove("addressbook", "a.vcf", ka, who); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := strings.Join(members(t, book, "family.vcf"), ","); got != "b" {
+		t.Errorf("family members %s", got)
+	}
+}

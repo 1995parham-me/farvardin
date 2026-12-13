@@ -11,7 +11,6 @@ import (
 
 	"github.com/1995parham-me/farvardin/internal/domain/contact"
 	"github.com/1995parham-me/farvardin/internal/domain/vcf"
-	"github.com/1995parham-me/farvardin/internal/infra/store"
 )
 
 // Errors of the contact form.
@@ -334,8 +333,9 @@ func (e Editor) Update(bookName, name, ifMatch string, f Form, requester string)
 	return e.Write(bookName, name, c.Encode(), obj.ETag, requester)
 }
 
-// Remove deletes a card that must still have the ETag the caller read.
-// The card stays in git history and can be restored.
+// Remove deletes a card that must still have the ETag the caller read,
+// and takes it out of every group that names it (DeleteContact). The card
+// stays in git history and can be restored.
 func (e Editor) Remove(bookName, name, ifMatch, requester string) error {
 	col, snap, err := e.book(bookName)
 	if err != nil {
@@ -355,7 +355,9 @@ func (e Editor) Remove(bookName, name, ifMatch, requester string) error {
 		return ErrGroup
 	}
 
-	return e.Delete(store.AddressBook, bookName, name, obj.ETag, requester)
+	_, err = e.DeleteContact(bookName, name, obj.ETag, requester)
+
+	return err
 }
 
 // newUID is a random (version 4) UUID.
