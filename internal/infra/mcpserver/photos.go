@@ -170,6 +170,8 @@ var (
 	errNotPublic  = errors.New("the address is not public")
 	errHTTPSOnly  = errors.New("only https URLs are fetched")
 	notPublicNets = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),       // "this network"; some kernels reach the host
+		netip.MustParsePrefix("::/96"),           // IPv4-compatible, can embed private IPv4
 		netip.MustParsePrefix("100.64.0.0/10"),   // carrier-grade NAT, Tailscale
 		netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
 		netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
