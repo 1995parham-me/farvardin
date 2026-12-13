@@ -43,6 +43,10 @@ func TestExportContacts(t *testing.T) {
 		t.Fatalf("category: %+v", cat)
 	}
 
+	if lower, isErr, msg := call[ExportOut](t, cs, "export_contacts", map[string]any{"group": "work"}); isErr || lower.Count != 1 {
+		t.Fatalf("category in lower case: %s %+v", msg, lower)
+	}
+
 	js, isErr, msg := call[ExportOut](t, cs, "export_contacts", map[string]any{"ids": []string{"b.vcf", "a.vcf", "nobody.vcf"}, "format": "jscontact"})
 
 	var cards []map[string]any

@@ -140,7 +140,7 @@ func (t tools) exportSelection(gi *groupIndex, in ExportIn) ([]store.Object, []s
 		if g, err := gi.find(ref); err == nil {
 			members := g.card.Members()
 			keep = func(c contact.Card) bool { return slices.Contains(members, memberKey(c)) }
-		} else if gi.categories[ref] > 0 {
+		} else if gi.hasCategory(ref) {
 			keep = func(c contact.Card) bool {
 				return slices.ContainsFunc(c.Categories(), func(s string) bool { return strings.EqualFold(s, ref) })
 			}
@@ -159,6 +159,18 @@ func (t tools) exportSelection(gi *groupIndex, in ExportIn) ([]store.Object, []s
 	}
 
 	return objs, nil, nil
+}
+
+// hasCategory reports whether a contact has the category, ignoring case
+// as the export's selection does.
+func (gi *groupIndex) hasCategory(name string) bool {
+	for cat := range gi.categories {
+		if strings.EqualFold(cat, name) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // exportOne writes one card in the export's format. slim is the cached
