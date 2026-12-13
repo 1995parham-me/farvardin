@@ -18,6 +18,13 @@ type EventFields struct {
 	AllDay *bool
 	// RRule is an RFC 5545 rule such as "FREQ=WEEKLY;BYDAY=MO"; "" removes it.
 	RRule *string
+	// Reminders are alarm triggers (RFC 5545 durations relative to the
+	// start, such as -PT15M; see ParseReminder); they replace every
+	// alarm, and an empty list removes them.
+	Reminders *[]string
+	// Zone is where times are written, with its TZID; nil means time.Local,
+	// the owner's zone (server.timezone).
+	Zone *time.Location
 }
 
 // NewEvent returns a VCALENDAR with one VEVENT.
@@ -28,11 +35,14 @@ func NewEvent(uid string, now time.Time, f EventFields) *Component {
 	}, Components: nil}
 	ApplyEvent(ev, now, f)
 
-	return &Component{
+	cal := &Component{
 		Name:       "VCALENDAR",
 		Props:      []vcf.Line{prop("VERSION", "2.0"), prop("PRODID", "-//farvardin//EN")},
 		Components: []*Component{ev},
 	}
+	EnsureTimezones(cal)
+
+	return cal
 }
 
 func prop(name, value string) vcf.Line {
@@ -40,7 +50,10 @@ func prop(name, value string) vcf.Line {
 }
 
 // ApplyEvent changes the set fields of a VEVENT and bumps SEQUENCE and
-// LAST-MODIFIED, so clients see a new version.
+// LAST-MODIFIED, so clients see a new version. Times are written as wall
+// clock times with the TZID of f.Zone, so a repeating event keeps its hour
+// across DST changes; the caller adds the VTIMEZONE (EnsureTimezones). A
+// new start without a new end keeps the event's length.
 func ApplyEvent(ev *Component, now time.Time, f EventFields) {
 	set := func(name, value string) {
 		props := ev.Props[:0]
@@ -73,21 +86,34 @@ func ApplyEvent(ev *Component, now time.Time, f EventFields) {
 		set("RRULE", strings.ToUpper(strings.TrimSpace(*f.RRule)))
 	}
 
-	allDay := false
-	if p, ok := ev.Get("DTSTART"); ok {
-		_, allDay, _ = ParseTime(p)
-	}
+	oldStart, oldEnd, wasAllDay, dated := span(ev)
+	allDay := wasAllDay
 
 	if f.AllDay != nil {
 		allDay = *f.AllDay
 	}
 
+	if f.Start != nil && f.End == nil && dated {
+		e := keepLength(*f.Start, oldStart, oldEnd, wasAllDay, allDay)
+		f.End = &e
+	}
+
+	loc := f.Zone
+	if loc == nil {
+		loc = time.Local //nolint:gosmopolitan // the owner's zone (server.timezone)
+	}
+
+	tzid, named := zoneID(loc)
+
 	when := func(name string, t time.Time) {
 		set(name, "")
 
-		if allDay {
+		switch {
+		case allDay:
 			ev.Props = append(ev.Props, vcf.Line{Group: "", Name: name, Params: []vcf.Param{{Name: "VALUE", Values: []string{"DATE"}, Spelling: ""}}, Value: t.Format("20060102"), Spelling: ""})
-		} else {
+		case named:
+			ev.Props = append(ev.Props, vcf.Line{Group: "", Name: name, Params: []vcf.Param{{Name: "TZID", Values: []string{tzid}, Spelling: ""}}, Value: t.In(loc).Format("20060102T150405"), Spelling: ""})
+		default:
 			ev.Props = append(ev.Props, prop(name, t.UTC().Format("20060102T150405Z")))
 		}
 	}
@@ -100,6 +126,10 @@ func ApplyEvent(ev *Component, now time.Time, f EventFields) {
 	if f.End != nil {
 		when("DTEND", *f.End)
 		set("DURATION", "")
+	}
+
+	if f.Reminders != nil {
+		setReminders(ev, *f.Reminders)
 	}
 
 	seq := 0
@@ -148,4 +178,20 @@ func Master(cal *Component) *Component {
 	}
 
 	return main[0]
+}
+
+// keepLength returns the end of an event moved to start: as long as it
+// was, or the default length (a day, an hour) when it changes between
+// all-day and timed.
+func keepLength(start, oldStart, oldEnd time.Time, wasAllDay, allDay bool) time.Time {
+	switch {
+	case allDay && wasAllDay:
+		return start.AddDate(0, 0, max(1, int((oldEnd.Sub(oldStart)+12*time.Hour)/(24*time.Hour))))
+	case allDay:
+		return start.AddDate(0, 0, 1)
+	case wasAllDay:
+		return start.Add(time.Hour)
+	default:
+		return start.Add(oldEnd.Sub(oldStart))
+	}
 }
