@@ -146,10 +146,12 @@ func (t tools) register(s *mcp.Server) {
 	mcp.AddTool(s, tool("upcoming_birthdays", "Birthdays and anniversaries in the next N days, with ages where the year is known.", readOnly()), t.upcomingBirthdays)
 	mcp.AddTool(s, tool("lint_contacts", "List contacts that fail validation (errors stop phones from saving them) or have warnings (phone numbers not in international form, repeated numbers, and more), and contacts with low-resolution photos. A warning with a fix can be applied with fix_contact_phones, or all at once with fix_all_contact_phones.", readOnly()), t.lintContacts)
 	mcp.AddTool(s, tool("list_calendars", "List the calendars, including the generated read-only birthdays calendar.", readOnly()), t.listCalendars)
-	mcp.AddTool(s, tool("list_events", "List events between two dates (default: the next 30 days), across all calendars or one. Repeating events are listed at their next occurrence in the range.", readOnly()), t.listEvents)
-	mcp.AddTool(s, tool("get_event", "Read one event by calendar and id, with its raw iCalendar.", readOnly()), t.getEvent)
-	mcp.AddTool(s, tool("create_event", "Create an event. Times are RFC 3339 (2026-11-20T18:30:00+03:30) or, for all-day events, dates (2026-11-20).", writes(false)), t.createEvent)
-	mcp.AddTool(s, tool("update_event", "Change fields of an event; only the fields you pass change. Pass the etag you read.", writes(false)), t.updateEvent)
+	mcp.AddTool(s, tool("list_events", "List events between two dates (default: the next 30 days), across all calendars or one. A repeating event is listed once per occurrence in the range (at most 200 each).", readOnly()), t.listEvents)
+	mcp.AddTool(s, tool("get_event", "Read one event by calendar and id, with its reminders and raw iCalendar.", readOnly()), t.getEvent)
+	mcp.AddTool(s, tool("create_event", "Create an event. Times are RFC 3339 (2026-11-20T18:30:00+03:30) or, for all-day events, dates (2026-11-20); they are stored in the owner's zone. Reminders are alarms before the start (15m, 1d, or -PT15M).", writes(false)), t.createEvent)
+	mcp.AddTool(s, tool("update_event", "Change fields of an event; only the fields you pass change. A new start without an end keeps the event's length. Pass the etag you read.", writes(false)), t.updateEvent)
+	mcp.AddTool(s, tool("search_events", "Find events whose title, description, location or attendees contain a text, across all calendars or one, optionally in a date range (repeating events are expanded there). Newest first.", readOnly()), t.searchEvents)
+	mcp.AddTool(s, tool("free_busy", "Busy times between two moments across all calendars (repeating events expanded, overlapping events merged; cancelled and transparent ones skipped). With a duration, also the free slots of that length, optionally only within working hours and days.", readOnly()), t.freeBusy)
 	mcp.AddTool(s, tool("delete_event", "Delete an event (it stays in git history). Pass the etag you read.", writes(true)), t.deleteEvent)
 }
 
@@ -1058,25 +1060,39 @@ func timeString(tm time.Time, allDay bool) string {
 	return tm.Local().Format(time.RFC3339) //nolint:gosmopolitan // times are shown in the owner's zone (server.timezone), with the offset
 }
 
-func eventSummary(cal string, o store.Object, c *calendar.Component, at time.Time) EventSummary {
+// eventSummary describes an event: the series, or one occurrence of it
+// when occ is not nil (an overridden one with its own title and place).
+func eventSummary(cal string, o store.Object, c *calendar.Component, occ *calendar.Occurrence) EventSummary {
 	s, _ := calendar.Summarize(c)
-	start, end := s.Start, s.End
+	start, end, allDay := s.Start, s.End, s.AllDay
+	m := calendar.Master(c)
 
-	if !at.IsZero() && s.Repeats {
-		end = at.Add(end.Sub(start))
-		start = at
+	if occ != nil {
+		start, end, allDay, m = occ.Start, occ.End, occ.AllDay, occ.Component
 	}
 
-	desc := ""
-	if m := calendar.Master(c); m != nil {
-		desc = m.Value("DESCRIPTION")
+	out := EventSummary{
+		Calendar: cal, ID: o.Name, Title: s.Title, Start: timeString(start, allDay), End: timeString(end, allDay),
+		AllDay: allDay, Location: s.Location, Description: "", Repeats: s.Repeats, ETag: o.ETag,
 	}
 
-	return EventSummary{
-		Calendar: cal, ID: o.Name, Title: s.Title, Start: timeString(start, s.AllDay), End: timeString(end, s.AllDay),
-		AllDay: s.AllDay, Location: s.Location, Description: desc, Repeats: s.Repeats, ETag: o.ETag,
+	if m != nil {
+		out.Description = m.Value("DESCRIPTION")
+
+		if v := m.Value("SUMMARY"); v != "" {
+			out.Title = v
+		}
+
+		if v := m.Value("LOCATION"); v != "" {
+			out.Location = v
+		}
 	}
+
+	return out
 }
+
+// maxListed caps the occurrences of one repeating event in a listing.
+const maxListed = 200
 
 // ListEventsIn is the input of list_events.
 type ListEventsIn struct {
@@ -1139,21 +1155,30 @@ func (t tools) listEvents(_ context.Context, _ *mcp.CallToolRequest, in ListEven
 
 		for _, o := range snap.Objects {
 			_, c, err := t.b.Parse(col, o.ETag)
-			if err != nil || c == nil || !calendar.Overlaps(c, from, to) {
+			if err != nil || c == nil {
 				continue
 			}
 
-			next, _ := calendar.NextOccurrence(c, from)
-			if !next.IsZero() && (next.Before(from.Add(-24*time.Hour)) || !next.Before(to)) {
-				continue
+			var evs []EventSummary
+
+			occ, err := calendar.Occurrences(c, from, to, maxListed)
+			if err != nil && len(occ) == 0 {
+				// The rule cannot be expanded: list the series once if it
+				// may fall in the range.
+				if calendar.Overlaps(c, from, to) {
+					evs = append(evs, eventSummary(col.Name(), o, c, nil))
+				}
 			}
 
-			ev := eventSummary(col.Name(), o, c, next)
-			if q != "" && !strings.Contains(strings.ToLower(ev.Title+" "+ev.Location+" "+ev.Description), q) {
-				continue
+			for i := range occ {
+				evs = append(evs, eventSummary(col.Name(), o, c, &occ[i]))
 			}
 
-			out.Events = append(out.Events, ev)
+			for _, ev := range evs {
+				if q == "" || strings.Contains(strings.ToLower(ev.Title+" "+ev.Location+" "+ev.Description), q) {
+					out.Events = append(out.Events, ev)
+				}
+			}
 		}
 	}
 
@@ -1168,11 +1193,12 @@ type GetEventIn struct {
 	ID       string `json:"id"`
 }
 
-// EventDetail is an event with its iCalendar.
+// EventDetail is an event with its reminders and iCalendar.
 type EventDetail struct {
 	EventSummary
 
-	Data string `json:"data"`
+	Reminders []string `json:"reminders,omitempty" jsonschema:"alarm triggers relative to the start (-PT15M is 15 minutes before)"`
+	Data      string   `json:"data"`
 }
 
 func (t tools) loadEvent(calName, id string) (*store.Collection, store.Object, *calendar.Component, []byte, error) {
@@ -1210,18 +1236,24 @@ func (t tools) getEvent(_ context.Context, _ *mcp.CallToolRequest, in GetEventIn
 		return nil, EventDetail{}, err
 	}
 
-	return nil, EventDetail{EventSummary: eventSummary(col.Name(), obj, c, time.Time{}), Data: string(data)}, nil
+	var reminders []string
+	if m := calendar.Master(c); m != nil {
+		reminders = calendar.Reminders(m)
+	}
+
+	return nil, EventDetail{EventSummary: eventSummary(col.Name(), obj, c, nil), Reminders: reminders, Data: string(data)}, nil
 }
 
 // EventIn holds settable event fields; nil means "leave as it is".
 type EventIn struct {
-	Summary     *string `json:"summary,omitempty"`
-	Start       *string `json:"start,omitempty"       jsonschema:"RFC 3339 time (2026-11-20T18:30:00+03:30) or a date for all-day events"`
-	End         *string `json:"end,omitempty"         jsonschema:"same form as start; for all-day events the day AFTER the last day"`
-	AllDay      *bool   `json:"all_day,omitempty"`
-	Location    *string `json:"location,omitempty"`
-	Description *string `json:"description,omitempty"`
-	RRule       *string `json:"rrule,omitempty"       jsonschema:"RFC 5545 rule, for example FREQ=WEEKLY;BYDAY=MO; empty string removes it"`
+	Summary     *string   `json:"summary,omitempty"`
+	Start       *string   `json:"start,omitempty"       jsonschema:"RFC 3339 time (2026-11-20T18:30:00+03:30) or a date for all-day events"`
+	End         *string   `json:"end,omitempty"         jsonschema:"same form as start; for all-day events the day AFTER the last day"`
+	AllDay      *bool     `json:"all_day,omitempty"`
+	Location    *string   `json:"location,omitempty"`
+	Description *string   `json:"description,omitempty"`
+	RRule       *string   `json:"rrule,omitempty"       jsonschema:"RFC 5545 rule, for example FREQ=WEEKLY;BYDAY=MO; empty string removes it"`
+	Reminders   *[]string `json:"reminders,omitempty"   jsonschema:"alarms before the start: 15m, 2h, 1d, 1w, or RFC 5545 durations such as -PT15M; they replace the event's alarms, and an empty list removes them"`
 }
 
 func parseWhen(s string) (time.Time, bool, error) {
@@ -1242,7 +1274,22 @@ func parseWhen(s string) (time.Time, bool, error) {
 }
 
 func (in EventIn) fields() (calendar.EventFields, error) {
-	f := calendar.EventFields{Summary: in.Summary, Description: in.Description, Location: in.Location, Start: nil, End: nil, AllDay: in.AllDay, RRule: in.RRule}
+	f := calendar.EventFields{Summary: in.Summary, Description: in.Description, Location: in.Location, Start: nil, End: nil, AllDay: in.AllDay, RRule: in.RRule, Reminders: nil, Zone: nil}
+
+	if in.Reminders != nil {
+		triggers := make([]string, 0, len(*in.Reminders))
+
+		for _, r := range *in.Reminders {
+			trigger, err := calendar.ParseReminder(r)
+			if err != nil {
+				return f, fmt.Errorf("%w: %w", ErrBadInput, err)
+			}
+
+			triggers = append(triggers, trigger)
+		}
+
+		f.Reminders = &triggers
+	}
 
 	for _, x := range []struct {
 		src *string
@@ -1334,6 +1381,7 @@ func (t tools) updateEvent(ctx context.Context, req *mcp.CallToolRequest, in Upd
 	}
 
 	calendar.ApplyEvent(m, time.Now(), f)
+	calendar.EnsureTimezones(c)
 
 	ifMatch := in.ETag
 	if ifMatch == "" {

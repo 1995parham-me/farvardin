@@ -14,13 +14,14 @@ import (
 
 // Errors returned by Parse and Validate.
 var (
-	ErrNoCalendar   = errors.New("no VCALENDAR found")
-	ErrUnbalanced   = errors.New("BEGIN and END do not match")
-	ErrNoComponent  = errors.New("VCALENDAR has no VEVENT, VTODO or VJOURNAL")
-	ErrMixedUIDs    = errors.New("one resource holds more than one UID")
-	ErrMissingUID   = errors.New("component has no UID")
-	ErrMixedTypes   = errors.New("one resource holds more than one component type")
-	ErrNotSupported = errors.New("component type is not supported by this calendar")
+	ErrNoCalendar     = errors.New("no VCALENDAR found")
+	ErrUnbalanced     = errors.New("BEGIN and END do not match")
+	ErrNoComponent    = errors.New("VCALENDAR has no VEVENT, VTODO or VJOURNAL")
+	ErrMixedUIDs      = errors.New("one resource holds more than one UID")
+	ErrMissingUID     = errors.New("component has no UID")
+	ErrMixedTypes     = errors.New("one resource holds more than one component type")
+	ErrNotSupported   = errors.New("component type is not supported by this calendar")
+	ErrEndBeforeStart = errors.New("DTEND is before DTSTART")
 )
 
 // Component is a BEGIN/END block with its properties and children.
@@ -176,6 +177,10 @@ func Validate(cal *Component, supported []string) (string, error) {
 		}
 
 		uid, kind = u, m.Name
+
+		if err := checkOrder(m); err != nil {
+			return "", err
+		}
 	}
 
 	if len(supported) > 0 {
@@ -193,6 +198,25 @@ func Validate(cal *Component, supported []string) (string, error) {
 	}
 
 	return uid, nil
+}
+
+// checkOrder rejects a DTEND before DTSTART (RFC 5545 3.8.2.2).
+func checkOrder(m *Component) error {
+	sp, ok := m.Get("DTSTART")
+	ep, ok2 := m.Get("DTEND")
+
+	if !ok || !ok2 {
+		return nil
+	}
+
+	s, _, err := ParseTime(sp)
+	e, _, err2 := ParseTime(ep)
+
+	if err == nil && err2 == nil && e.Before(s) {
+		return fmt.Errorf("%w in %s %s", ErrEndBeforeStart, m.Name, m.Value("UID"))
+	}
+
+	return nil
 }
 
 // Summary describes one event or task for listings.

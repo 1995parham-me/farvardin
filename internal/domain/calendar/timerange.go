@@ -132,6 +132,10 @@ func ParseDuration(s string) (time.Duration, error) {
 		}
 	}
 
+	if s == "" || number.Len() > 0 {
+		return 0, ErrBadTime // no unit, or a number without one
+	}
+
 	if negative {
 		total = -total
 	}
@@ -143,17 +147,39 @@ func ParseDuration(s string) (time.Duration, error) {
 const slack = 14 * time.Hour
 
 // Overlaps reports whether any main component of cal may fall inside
-// [start, end). Zero times mean an open range. For repeating components
-// the answer errs on the side of true (a superset), which RFC 4791 clients
-// accept: they filter again on their side.
+// [start, end). Zero times mean an open range. A repeating series is
+// expanded (see Occurrences); when that fails, the answer errs on the side
+// of true (a superset), which RFC 4791 clients accept: they filter again
+// on their side.
 func Overlaps(cal *Component, start, endT time.Time) bool {
+	match, repeats := false, false
+
 	for _, m := range cal.Main() {
+		_, rrule := m.Get("RRULE")
+		_, rdate := m.Get("RDATE")
+		repeats = repeats || rrule || rdate
+
 		if componentOverlaps(m, start, endT) {
-			return true
+			match = true
 		}
 	}
 
-	return false
+	if !match || !repeats {
+		return match
+	}
+
+	from, to := start, endT
+	if !from.IsZero() {
+		from = from.Add(-slack)
+	}
+
+	if !to.IsZero() {
+		to = to.Add(slack)
+	}
+
+	occ, err := Occurrences(cal, from, to, 1)
+
+	return err != nil || len(occ) > 0
 }
 
 func componentOverlaps(m *Component, start, endT time.Time) bool {
@@ -215,69 +241,6 @@ func ruleUntil(rule string) time.Time {
 	}
 
 	return time.Time{}
-}
-
-// NextOccurrence returns the first start on or after from for a summary
-// whose master component has a simple RRULE (FREQ and INTERVAL only). For
-// other rules it returns the series start and false.
-func NextOccurrence(cal *Component, from time.Time) (time.Time, bool) {
-	s, ok := Summarize(cal)
-	if !ok {
-		return time.Time{}, false
-	}
-
-	if !s.Repeats {
-		return s.Start, true
-	}
-
-	var rule string
-
-	for _, m := range cal.Main() {
-		if r, ok := m.Get("RRULE"); ok {
-			rule = r.Value
-		}
-	}
-
-	freq, interval := "", 1
-
-	for part := range strings.SplitSeq(strings.ToUpper(rule), ";") {
-		key, val, _ := strings.Cut(part, "=")
-
-		switch key {
-		case "FREQ":
-			freq = val
-		case "INTERVAL":
-			if n, err := strconv.Atoi(val); err == nil && n > 0 {
-				interval = n
-			}
-		case "UNTIL", "COUNT", "WKST":
-		default:
-			return s.Start, false
-		}
-	}
-
-	t := s.Start
-
-	for i := 0; t.Before(from) && i < 100000; i++ {
-		switch freq {
-		case "YEARLY":
-			t = t.AddDate(interval, 0, 0)
-		case "MONTHLY":
-			t = t.AddDate(0, interval, 0)
-		case "WEEKLY":
-			t = t.AddDate(0, 0, 7*interval)
-		case "DAILY":
-			t = t.AddDate(0, 0, interval)
-		default:
-			return s.Start, false
-		}
-	}
-
-	if until := ruleUntil(rule); !until.IsZero() && t.After(until) {
-		return s.Start, false
-	}
-
-	return t, true
 }
 
 // windowsZones maps the zone names Outlook and Exchange write in TZID to
