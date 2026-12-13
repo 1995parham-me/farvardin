@@ -3,6 +3,7 @@ package web_test
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -493,5 +495,66 @@ func TestGroups(t *testing.T) {
 	_, bobPage := get(t, c, srv.URL+"/ui/contacts/addressbook/bob.vcf")
 	if !strings.Contains(bobPage, `href="g1.vcf"`) || !strings.Contains(bobPage, "Neighbours") {
 		t.Fatalf("contact page groups:\n%s", bobPage)
+	}
+}
+
+// Parallel wrong passwords from one address must not all pass the lock
+// check before the first one fails: at most five are checked, the rest
+// are locked out, and then the right password is locked out too.
+func TestLoginLockoutHoldsUnderParallelRequests(t *testing.T) {
+	t.Parallel()
+
+	hash, err := auth.Hash("s3cret")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sessions, err := web.NewSessions(web.SessionOptions{
+		Users: map[string]string{"parham": hash}, SecretFile: filepath.Join(t.TempDir(), "ui.key"), TTL: 0, Secure: false, CookiePath: "/ui",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const attempts = 20
+
+	errs := make(chan error, attempts)
+
+	var wg sync.WaitGroup
+
+	for range attempts {
+		wg.Go(func() {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/ui/login", nil)
+			r.RemoteAddr = "192.0.2.7:4242"
+
+			_, err := sessions.Login(r, "parham", "wrong")
+			errs <- err
+		})
+	}
+
+	wg.Wait()
+	close(errs)
+
+	checked := 0
+
+	for err := range errs {
+		switch {
+		case errors.Is(err, web.ErrBadCredentials):
+			checked++
+		case errors.Is(err, web.ErrLocked):
+		default:
+			t.Fatalf("unexpected result: %v", err)
+		}
+	}
+
+	if checked > 5 {
+		t.Fatalf("%d parallel attempts were checked; the limit is 5", checked)
+	}
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/ui/login", nil)
+	r.RemoteAddr = "192.0.2.7:4242"
+
+	if _, err := sessions.Login(r, "parham", "s3cret"); !errors.Is(err, web.ErrLocked) {
+		t.Fatalf("right password after the lockout: %v", err)
 	}
 }

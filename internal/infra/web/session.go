@@ -57,7 +57,11 @@ type Sessions struct {
 
 	mu       sync.Mutex
 	failures map[string][]time.Time
-	revoked  map[string]time.Time // token id -> its expiry
+	// pending counts the attempts of each address that are waiting for
+	// or running a password check. They count as failures for the lock,
+	// so parallel requests cannot all pass the check before one fails.
+	pending map[string]int
+	revoked map[string]time.Time // token id -> its expiry
 }
 
 // bcryptSlots runs one password check at a time: bcrypt costs up to a
@@ -116,7 +120,7 @@ func NewSessions(opts SessionOptions) (*Sessions, error) {
 	// slower than a known one.
 	_ = dummyHash()
 
-	return &Sessions{opts: opts, secret: secret, mu: sync.Mutex{}, failures: map[string][]time.Time{}, revoked: map[string]time.Time{}}, nil
+	return &Sessions{opts: opts, secret: secret, mu: sync.Mutex{}, failures: map[string][]time.Time{}, pending: map[string]int{}, revoked: map[string]time.Time{}}, nil
 }
 
 func passwordTag(hash string) string {
@@ -160,22 +164,51 @@ func (s *Sessions) recentFailures(ip string, now time.Time) int {
 	return len(kept)
 }
 
-// Login checks credentials and returns a signed token.
-func (s *Sessions) Login(r *http.Request, user, password string) (string, error) {
-	ip := clientIP(r)
-	now := time.Now()
-
+// reserve checks the lock and, when the address is not locked, counts
+// one attempt as pending, both under one lock: the check and the count
+// cannot be split by a parallel request.
+func (s *Sessions) reserve(ip string, now time.Time) bool {
 	s.mu.Lock()
-	locked := s.recentFailures(ip, now) >= maxFailures
+	defer s.mu.Unlock()
 
 	if len(s.failures) > 1024 {
 		for other := range s.failures {
 			s.recentFailures(other, now)
 		}
 	}
-	s.mu.Unlock()
 
-	if locked {
+	if s.recentFailures(ip, now)+s.pending[ip] >= maxFailures {
+		return false
+	}
+
+	s.pending[ip]++
+
+	return true
+}
+
+// release ends a pending attempt: a failure is recorded, a success
+// clears the address's failures.
+func (s *Sessions) release(ip string, success bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.pending[ip]--; s.pending[ip] <= 0 {
+		delete(s.pending, ip)
+	}
+
+	if success {
+		delete(s.failures, ip)
+	} else {
+		s.failures[ip] = append(s.failures[ip], time.Now())
+	}
+}
+
+// Login checks credentials and returns a signed token.
+func (s *Sessions) Login(r *http.Request, user, password string) (string, error) {
+	ip := clientIP(r)
+	now := time.Now()
+
+	if !s.reserve(ip, now) {
 		return "", ErrLocked
 	}
 
@@ -186,16 +219,12 @@ func (s *Sessions) Login(r *http.Request, user, password string) (string, error)
 	}
 
 	if !ok || !checkPassword(hash, password) {
-		s.mu.Lock()
-		s.failures[ip] = append(s.failures[ip], now)
-		s.mu.Unlock()
+		s.release(ip, false)
 
 		return "", ErrBadCredentials
 	}
 
-	s.mu.Lock()
-	delete(s.failures, ip)
-	s.mu.Unlock()
+	s.release(ip, true)
 
 	id := make([]byte, 12)
 	_, _ = rand.Read(id)
