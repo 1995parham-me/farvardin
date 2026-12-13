@@ -55,6 +55,12 @@ type Backend struct {
 	// code: lint suggests their E.164 form, written phones are stored in
 	// it, and search matches either form.
 	PhoneRegion []string
+	// Photo is the policy a phone's write gets; a whole vCard written
+	// over MCP gets it too, and a photo set on purpose is scaled by it.
+	Photo contact.PhotoPolicy
+	// PhotoClient fetches photos from URLs; nil is a client that only
+	// reaches public addresses over https.
+	PhotoClient *http.Client
 }
 
 // Version is reported to clients.
@@ -136,7 +142,7 @@ func (t tools) register(s *mcp.Server) {
 	mcp.AddTool(s, tool("search_contacts", "Find contacts by name, nickname, organization, email or phone (any part; phone digits match regardless of formatting), optionally only the members of one group. Returns summaries with ids and each contact's groups. Group cards are not listed; list_groups does that.", readOnly()), t.searchContacts)
 	mcp.AddTool(s, tool("get_contact", "Read one contact by id: every field, and optionally the raw vCard (3.0 as stored, or converted to 4.0) or JSContact.", readOnly()), t.getContact)
 	mcp.AddTool(s, tool("create_contact", "Create a contact. Search first to avoid a duplicate.", writes(false)), t.createContact)
-	mcp.AddTool(s, tool("update_contact", "Change fields of a contact. Only the fields you pass change; a list field you pass (phones, emails, urls) replaces the whole list. Pass the etag from get_contact to avoid overwriting a newer edit from a phone.", writes(false)), t.updateContact)
+	mcp.AddTool(s, tool("update_contact", "Change fields of a contact. Only the fields you pass change; a list field you pass (phones, emails, urls) replaces the whole list. Pass the etag from get_contact to avoid overwriting a newer edit from a phone. A whole vCard must keep the contact's UID; when it has no photo, the stored photo is kept (set_contact_photo removes a photo), and a thumbnail of the stored photo does not replace it.", writes(false)), t.updateContact)
 	mcp.AddTool(s, tool("delete_contact", "Delete a contact (it stays in git history). Pass the etag you read.", writes(true)), t.deleteContact)
 	mcp.AddTool(s, tool("contact_history", "List the changes of a contact, newest first: when, which device, and the revision id of each.", readOnly()), t.contactHistory)
 	mcp.AddTool(s, tool("restore_contact_photo", "Put back the photo a contact had at an earlier revision (from contact_history), for example a full photo a phone replaced with a thumbnail.", writes(false)), t.restorePhoto)
@@ -614,10 +620,18 @@ type UpdateContactIn struct {
 	VCard string `json:"vcard,omitempty" jsonschema:"replace the whole card with this vCard instead of setting fields (keep its UID)"`
 }
 
-func (t tools) updateContact(_ context.Context, req *mcp.CallToolRequest, in UpdateContactIn) (*mcp.CallToolResult, ContactDetail, error) {
+// UpdateContactOut is the contact after the update, and what happened to
+// its photo when a whole vCard was written.
+type UpdateContactOut struct {
+	ContactDetail
+
+	PhotoNote string `json:"photo_note,omitempty" jsonschema:"what was done with the photo of a whole vCard: the stored photo kept, or the photo policy applied"`
+}
+
+func (t tools) updateContact(_ context.Context, req *mcp.CallToolRequest, in UpdateContactIn) (*mcp.CallToolResult, UpdateContactOut, error) {
 	book, obj, c, err := t.load(in.Book, in.ID)
 	if err != nil {
-		return nil, ContactDetail{}, err
+		return nil, UpdateContactOut{}, err
 	}
 
 	ifMatch := in.ETag
@@ -625,13 +639,19 @@ func (t tools) updateContact(_ context.Context, req *mcp.CallToolRequest, in Upd
 		ifMatch = obj.ETag
 	}
 
-	var data []byte
+	var (
+		data []byte
+		note string
+	)
 
 	if in.VCard != "" {
-		data = []byte(in.VCard)
+		data, note, err = t.wholeCard(*c, in.VCard)
+		if err != nil {
+			return nil, UpdateContactOut{}, err
+		}
 	} else {
 		if err := apply(c, in.ContactFields, t.b.PhoneRegion); err != nil {
-			return nil, ContactDetail{}, err
+			return nil, UpdateContactOut{}, err
 		}
 
 		c.Touch(time.Now())
@@ -639,15 +659,62 @@ func (t tools) updateContact(_ context.Context, req *mcp.CallToolRequest, in Upd
 	}
 
 	if _, err := t.b.WriteCard(book.Name(), in.ID, data, ifMatch, requester(req)); err != nil {
-		return nil, ContactDetail{}, err
+		return nil, UpdateContactOut{}, err
 	}
 
 	_, obj, stored, err := t.load(book.Name(), in.ID)
 	if err != nil {
-		return nil, ContactDetail{}, err
+		return nil, UpdateContactOut{}, err
 	}
 
-	return nil, t.detail(book.Name(), obj, *stored), nil
+	return nil, UpdateContactOut{ContactDetail: t.detail(book.Name(), obj, *stored), PhotoNote: note}, nil
+}
+
+// wholeCard checks a vCard that replaces stored and returns the bytes to
+// write: the UID cannot change, a card without a photo that decodes keeps
+// the stored photo, and the photo policy a phone's write gets applies.
+func (t tools) wholeCard(stored contact.Card, vcard string) ([]byte, string, error) {
+	incoming, err := contact.Parse([]byte(vcard))
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: the vCard does not parse: %w", ErrBadInput, err)
+	}
+
+	if incoming.UID() != stored.UID() {
+		return nil, "", fmt.Errorf("%w: the vCard's UID %q is not the contact's UID %q; a contact's UID cannot change", ErrBadInput, incoming.UID(), stored.UID())
+	}
+
+	var notes []string
+
+	if kept, ok := contact.KeepStoredPhoto(incoming, stored); ok {
+		incoming = kept
+
+		notes = append(notes, "the vCard has no photo that decodes, so the stored photo was kept (set_contact_photo removes a photo)")
+	}
+
+	out, action := contact.ApplyPhotoPolicy(incoming, &stored, t.b.Photo)
+	if note := photoActionNote(action); note != "" {
+		notes = append(notes, note)
+	}
+
+	return out.Encode(), strings.Join(notes, "; "), nil
+}
+
+// photoActionNote says what the photo policy did, for a tool's result.
+func photoActionNote(a contact.PhotoAction) string {
+	switch a {
+	case contact.PhotoUnchanged:
+		return ""
+	case contact.PhotoGuarded:
+		return "the photo is a thumbnail of the stored one, so the stored photo was kept"
+	case contact.PhotoStabilized:
+		return "the photo is the stored picture encoded again, so the stored bytes were kept"
+	case contact.PhotoScaled:
+		return "the photo was scaled to the configured maximum size"
+	case contact.PhotoFitted:
+		return "the photo line was rewritten in the form of the card's vCard version"
+	default:
+		return "photo: " + string(a)
+	}
 }
 
 // DeleteIn deletes one object.
