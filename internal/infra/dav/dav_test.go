@@ -3,6 +3,7 @@ package dav_test
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -11,7 +12,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/1995parham-me/farvardin/internal/domain/contact"
@@ -353,5 +356,79 @@ func TestPutOnlyRevChangedKeepsStoredCard(t *testing.T) {
 
 	if hdr.Get("ETag") == etag {
 		t.Fatal("a real edit kept the old ETag")
+	}
+}
+
+func TestConcurrentCreatesKeepUIDUnique(t *testing.T) {
+	t.Parallel()
+
+	c := newClient(t)
+	card := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:same-uid\r\nFN:Twin\r\nN:;Twin;;;\r\nEND:VCARD\r\n"
+
+	const writers = 8
+
+	var (
+		wg       sync.WaitGroup
+		statuses [writers]int
+		errs     [writers]error
+	)
+
+	// Half the writers are phones (PUT), half the web UI and MCP
+	// (WriteCard); each picks its own name, so only the UID collides.
+	for i := range writers {
+		wg.Go(func() {
+			name := "twin-" + strconv.Itoa(i) + ".vcf"
+
+			if i%2 == 1 {
+				if _, err := c.h.WriteCard("addressbook", name, []byte(card), "", "test"); err == nil {
+					statuses[i] = http.StatusCreated
+				} else if errors.Is(err, dav.ErrInvalidCard) {
+					statuses[i] = http.StatusForbidden
+				} else {
+					errs[i] = err
+				}
+
+				return
+			}
+
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, c.srv.URL+"/user/contacts/addressbook/"+name, strings.NewReader(card))
+			if err != nil {
+				errs[i] = err
+
+				return
+			}
+
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				errs[i] = err
+
+				return
+			}
+
+			_ = resp.Body.Close()
+			statuses[i] = resp.StatusCode
+		})
+	}
+
+	wg.Wait()
+
+	created := 0
+
+	for i, st := range statuses {
+		if errs[i] != nil {
+			t.Fatalf("writer %d: %v", i, errs[i])
+		}
+
+		switch st {
+		case http.StatusCreated:
+			created++
+		case http.StatusForbidden:
+		default:
+			t.Fatalf("writer %d: status %d", i, st)
+		}
+	}
+
+	if created != 1 {
+		t.Fatalf("%d cards were created with one UID, want 1 (%v)", created, statuses)
 	}
 }

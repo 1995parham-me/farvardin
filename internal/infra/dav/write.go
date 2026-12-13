@@ -48,19 +48,18 @@ func (h *Handler) WriteCard(book, name string, data []byte, ifMatch, requester s
 		data = fitted.Encode()
 	}
 
-	snap, err := col.Snapshot()
-	if err != nil {
-		return "", fmt.Errorf("reading %s: %w", book, err)
-	}
+	// The UID is checked under the collection's lock, so a client's
+	// write of the same UID cannot land between the check and the commit.
+	etag, _, err := col.PutChecked(name, data, store.Condition{IfMatch: ifMatch, IfNoneMatch: ifMatch == ""}, requester, h.uidFree(col, card.UID(), name))
 
-	if owner := h.cache.uidOwner(col, snap, card.UID(), name); owner != "" {
-		return "", fmt.Errorf("%w: UID already used by %s", ErrInvalidCard, owner)
-	}
+	var conflict *uidConflictError
 
-	etag, _, err := col.Put(name, data, store.Condition{IfMatch: ifMatch, IfNoneMatch: ifMatch == ""}, requester)
-	if errors.Is(err, store.ErrWorktree) {
+	switch {
+	case errors.As(err, &conflict):
+		return "", fmt.Errorf("%w: %w", ErrInvalidCard, conflict)
+	case errors.Is(err, store.ErrWorktree):
 		h.log.Warn("write committed; worktree not refreshed", "object", name, "error", err)
-	} else if err != nil {
+	case err != nil:
 		return "", fmt.Errorf("storing %s: %w", name, err)
 	}
 

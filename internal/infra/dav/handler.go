@@ -614,12 +614,15 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 
 	cond := store.Condition{IfMatch: etagFrom(r.Header.Get("If-Match")), IfNoneMatch: etagFrom(r.Header.Get("If-None-Match")) == "*"}
 
-	var stored []byte
+	var (
+		stored []byte
+		uid    string
+	)
 
 	if res.home == store.AddressBook {
-		stored, ok = h.checkCard(w, res, body)
+		stored, uid, ok = h.checkCard(w, res, body)
 	} else {
-		stored, ok = h.checkEvent(w, res, body)
+		stored, uid, ok = h.checkEvent(w, res, body)
 	}
 
 	if !ok {
@@ -642,10 +645,22 @@ func (h *Handler) servePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	etag, created, err := col.Put(res.name, stored, cond, requester(r))
-	if errors.Is(err, store.ErrWorktree) {
+	// The UID was checked above on the snapshot the request resolved; a
+	// write that landed since may have taken it, so it is checked again
+	// under the collection's lock.
+	etag, created, err := col.PutChecked(res.name, stored, cond, requester(r), h.uidFree(res.col, uid, res.name))
+
+	var conflict *uidConflictError
+
+	switch {
+	case errors.As(err, &conflict):
+		h.metrics.Rejected("uid-conflict")
+		writeError(w, http.StatusForbidden, el(nsFor(res.home), "no-uid-conflict", hrefEl(h.objectHref(res.home, res.col.Name(), conflict.owner))), conflict.Error())
+
+		return
+	case errors.Is(err, store.ErrWorktree):
 		h.log.Warn("write committed; worktree not refreshed", "object", res.name, "error", err)
-	} else if err != nil {
+	case err != nil:
 		h.fail(w, r, err)
 
 		return
@@ -683,14 +698,15 @@ func nsFor(k store.Kind) string {
 }
 
 // checkCard validates an incoming vCard, applies the photo policy and
-// returns the bytes to store. On failure it has written the response.
-func (h *Handler) checkCard(w http.ResponseWriter, res *resource, body []byte) ([]byte, bool) {
+// returns the bytes to store and the card's UID. On failure it has
+// written the response.
+func (h *Handler) checkCard(w http.ResponseWriter, res *resource, body []byte) ([]byte, string, bool) {
 	card, err := contact.Parse(body)
 	if err != nil {
 		h.metrics.Rejected("invalid-vcard")
 		writeError(w, http.StatusForbidden, el(NSCard, "valid-address-data"), err.Error())
 
-		return nil, false
+		return nil, "", false
 	}
 
 	if issues := contact.Validate(card); contact.HasErrors(issues) {
@@ -706,14 +722,14 @@ func (h *Handler) checkCard(w http.ResponseWriter, res *resource, body []byte) (
 
 		writeError(w, http.StatusForbidden, el(NSCard, "valid-address-data"), strings.Join(msgs, "; "))
 
-		return nil, false
+		return nil, "", false
 	}
 
 	if owner := h.cache.uidOwner(res.col, res.snap, card.UID(), res.name); owner != "" {
 		h.metrics.Rejected("uid-conflict")
 		writeError(w, http.StatusForbidden, el(NSCard, "no-uid-conflict", hrefEl(h.objectHref(res.home, res.col.Name(), owner))), "UID already used by "+owner)
 
-		return nil, false
+		return nil, "", false
 	}
 
 	var prev *contact.Card
@@ -723,13 +739,13 @@ func (h *Handler) checkCard(w http.ResponseWriter, res *resource, body []byte) (
 
 	out, action := contact.ApplyPhotoPolicy(card, prev, h.opts.Photo)
 	if action == contact.PhotoUnchanged {
-		return body, true
+		return body, card.UID(), true
 	}
 
 	h.metrics.Photo(string(action))
 	h.log.Info("photo policy applied", "object", res.name, "action", action)
 
-	return out.Encode(), true
+	return out.Encode(), card.UID(), true
 }
 
 // sameAsStored reports whether a card about to be written equals the
@@ -758,13 +774,13 @@ func (h *Handler) sameAsStored(res *resource, data []byte, cond store.Condition)
 	return contact.SameExceptRev(card, *prev)
 }
 
-func (h *Handler) checkEvent(w http.ResponseWriter, res *resource, body []byte) ([]byte, bool) {
+func (h *Handler) checkEvent(w http.ResponseWriter, res *resource, body []byte) ([]byte, string, bool) {
 	cal, err := calendar.Parse(body)
 	if err != nil {
 		h.metrics.Rejected("invalid-icalendar")
 		writeError(w, http.StatusForbidden, el(NSCal, "valid-calendar-data"), err.Error())
 
-		return nil, false
+		return nil, "", false
 	}
 
 	uid, err := calendar.Validate(cal, supportedComponents(res.snap.Meta()))
@@ -778,17 +794,17 @@ func (h *Handler) checkEvent(w http.ResponseWriter, res *resource, body []byte) 
 
 		writeError(w, http.StatusForbidden, el(NSCal, pre), err.Error())
 
-		return nil, false
+		return nil, "", false
 	}
 
 	if owner := h.cache.uidOwner(res.col, res.snap, uid, res.name); owner != "" {
 		h.metrics.Rejected("uid-conflict")
 		writeError(w, http.StatusForbidden, el(NSCal, "no-uid-conflict", hrefEl(h.objectHref(res.home, res.col.Name(), owner))), "UID already used by "+owner)
 
-		return nil, false
+		return nil, "", false
 	}
 
-	return body, true
+	return body, uid, true
 }
 
 func supportedComponents(m store.Meta) []string {

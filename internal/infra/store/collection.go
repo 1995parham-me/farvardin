@@ -306,6 +306,14 @@ func (c *Collection) Changes(token string) ([]Object, []string, *Snapshot, error
 // Put stores data under name. It returns the new ETag and whether the
 // object was created.
 func (c *Collection) Put(name string, data []byte, cond Condition, requester string) (string, bool, error) {
+	return c.PutChecked(name, data, cond, requester, nil)
+}
+
+// PutChecked is Put with check run under the collection's lock, on the
+// snapshot the write goes on top of, so no other write can come between
+// the check and the commit (two creates with one UID). An error from
+// check stops the write and is returned as it is.
+func (c *Collection) PutChecked(name string, data []byte, cond Condition, requester string, check func(*Snapshot) error) (string, bool, error) {
 	if !ValidName(name) {
 		return "", false, ErrInvalidName
 	}
@@ -321,6 +329,12 @@ func (c *Collection) Put(name string, data []byte, cond Condition, requester str
 	cur, exists := snap.Lookup(name)
 	if err := checkCondition(cond, cur, exists); err != nil {
 		return "", false, err
+	}
+
+	if check != nil {
+		if err := check(snap); err != nil {
+			return "", false, err
+		}
 	}
 
 	h, err := c.storeBlob(data)

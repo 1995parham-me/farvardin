@@ -28,6 +28,7 @@ type collection interface {
 type writable interface {
 	collection
 	Put(name string, data []byte, cond store.Condition, requester string) (string, bool, error)
+	PutChecked(name string, data []byte, cond store.Condition, requester string, check func(*store.Snapshot) error) (string, bool, error)
 	Delete(name string, cond store.Condition, requester string) error
 	SetMeta(meta store.Meta, requester string) error
 }
@@ -119,6 +120,25 @@ func (c *cache) uidOwner(col collection, snap *store.Snapshot, uid, except strin
 	}
 
 	return ""
+}
+
+// uidConflictError is a write whose UID another object of the
+// collection has.
+type uidConflictError struct{ owner string }
+
+func (e *uidConflictError) Error() string { return "UID already used by " + e.owner }
+
+// uidFree is the check a write runs under the collection's lock: no
+// object but name may have uid. Checked there, two writes of one UID
+// under different names cannot both pass.
+func (h *Handler) uidFree(col collection, uid, name string) func(*store.Snapshot) error {
+	return func(snap *store.Snapshot) error {
+		if owner := h.cache.uidOwner(col, snap, uid, name); owner != "" {
+			return &uidConflictError{owner: owner}
+		}
+
+		return nil
+	}
 }
 
 // birthdays is the read-only calendar generated from an address book.

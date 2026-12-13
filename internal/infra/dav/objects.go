@@ -35,14 +35,16 @@ func (h *Handler) WriteEvent(cal, name string, data []byte, ifMatch string, crea
 		return "", fmt.Errorf("%w: %w", ErrInvalidEvent, err)
 	}
 
-	if owner := h.cache.uidOwner(col, snap, uid, name); owner != "" {
-		return "", fmt.Errorf("%w: UID already used by %s", ErrInvalidEvent, owner)
-	}
+	etag, _, err := col.PutChecked(name, data, store.Condition{IfMatch: ifMatch, IfNoneMatch: create}, requester, h.uidFree(col, uid, name))
 
-	etag, _, err := col.Put(name, data, store.Condition{IfMatch: ifMatch, IfNoneMatch: create}, requester)
-	if errors.Is(err, store.ErrWorktree) {
+	var conflict *uidConflictError
+
+	switch {
+	case errors.As(err, &conflict):
+		return "", fmt.Errorf("%w: %w", ErrInvalidEvent, conflict)
+	case errors.Is(err, store.ErrWorktree):
 		h.log.Warn("write committed; worktree not refreshed", "object", name, "error", err)
-	} else if err != nil {
+	case err != nil:
 		return "", fmt.Errorf("storing %s: %w", name, err)
 	}
 
