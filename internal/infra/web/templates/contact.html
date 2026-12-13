@@ -11,13 +11,17 @@
       <div class="actions">
         {{range .Fields}}{{if eq .Kind "phone"}}<a class="button primary" href="{{.Link}}">{{template "icon" "phone"}}Call</a>{{break}}{{end}}{{end}}
         {{range .Fields}}{{if eq .Kind "email"}}<a class="button" href="{{.Link}}">{{template "icon" "mail"}}Email</a>{{break}}{{end}}{{end}}
+        {{if and .CanWrite (not .IsGroup)}}<a class="button" href="{{.File}}/edit">{{template "icon" "edit"}}Edit</a>{{end}}
         <details class="menu"><summary class="button">{{template "icon" "download"}}Download</summary>
           <div><a href="{{.Raw}}" download>As stored</a><a href="{{.Raw}}?format=3.0" download>vCard 3.0</a><a href="{{.Raw}}?format=4.0" download>vCard 4.0</a><a href="{{.Raw}}?format=jscontact">JSContact</a></div>
         </details>
+        {{if and .CanDelete (not .IsGroup)}}<a class="button" href="{{.File}}/delete">{{template "icon" "trash"}}Delete</a>{{end}}
       </div>
     </div>
   </header>
 
+  {{if .Created}}<p class="flash good" role="status">{{template "icon" "check"}}Contact created. The phones get it on their next sync, pushed right away.</p>{{end}}
+  {{if .Saved}}<p class="flash good" role="status">{{template "icon" "check"}}Saved. The phones get the change on their next sync, pushed right away.</p>{{end}}
   {{if .Restored}}<p class="flash good" role="status">{{template "icon" "check"}}Photo restored. The phones get it on their next sync, pushed right away.</p>{{end}}
   {{if .Failed}}<p class="flash bad" role="alert">{{template "icon" "alert"}}{{.Failed}}</p>{{end}}
   {{if .Back}}<p class="flash good" role="status">{{template "icon" "check"}}Contact restored. The phones get it on their next sync, pushed right away.</p>{{end}}

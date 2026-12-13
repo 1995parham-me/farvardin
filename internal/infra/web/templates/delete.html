@@ -1,0 +1,22 @@
+{{template "head" .}}
+<article class="confirm panel">
+  <header class="hero">
+    {{template "avatar" .}}
+    <div class="grow">
+      <h1 dir="auto">Delete {{.Name}}?</h1>
+      {{if .Org}}<p class="org" dir="auto">{{.Org}}</p>{{end}}
+    </div>
+  </header>
+  <p>The card goes from every phone on their next sync, pushed right away. It stays in git, so <a href="{{ui "/deleted"}}">Tidy → Deleted</a> can bring it back.</p>
+  {{if .Fields}}
+  <dl class="fields">
+    {{range .Fields}}<div><dt>{{.Label}}</dt><dd dir="auto">{{.Value}}</dd></div>{{end}}
+  </dl>
+  {{end}}
+  <form class="actions" method="post" action="{{ui "/contacts/"}}{{.Book}}/{{.File}}/delete">
+    <input type="hidden" name="if_match" value="{{.ETag}}">
+    <button class="button danger" type="submit">{{template "icon" "trash"}}Delete</button>
+    <a class="button" href="{{ui "/contacts/"}}{{.Book}}/{{.File}}">Cancel</a>
+  </form>
+</article>
+{{template "foot" .}}

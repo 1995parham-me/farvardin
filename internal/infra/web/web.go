@@ -1,7 +1,8 @@
 // Package web serves the browser UI: a dashboard, contacts with their
-// photos, change history and photo restore, an agenda, and a report of
-// cards that fail validation. Pages are rendered on the server; a small
-// script adds instant search and copy buttons.
+// photos, change history and photo restore, a form to create, edit and
+// delete a contact, an agenda, and a report of cards that fail
+// validation. Pages are rendered on the server; a small script adds
+// instant search, copy buttons and in-place form rows.
 package web
 
 import (
@@ -48,7 +49,8 @@ type Options struct {
 	// Sessions enables the login page; nil leaves authentication to a
 	// proxy in front.
 	Sessions *Sessions
-	// Writer enables the actions that change a card (photo restore).
+	// Writer enables the actions that change a card (the contact form,
+	// photo restore).
 	Writer CardWriter
 	// Full parses an object with its photo bytes (the Parser returns slim
 	// cards); thumbnails and restore need it.
@@ -58,7 +60,8 @@ type Options struct {
 	// PhoneRegion is the country of numbers written without a country
 	// code; lint suggests their E.164 form and the contact page fixes them.
 	PhoneRegion []string
-	// Deleter removes an object; with Writer it enables merging duplicates.
+	// Deleter removes an object; with Writer it enables deleting a contact
+	// and merging duplicates.
 	Deleter func(kind store.Kind, col, name, ifMatch, requester string) error
 }
 
@@ -133,6 +136,12 @@ func New(s *store.Store, parse Parser, birthdays BirthdaySource, opts Options, l
 	h.mux.HandleFunc("GET "+p+"/{$}", h.dashboard)
 	h.mux.HandleFunc("GET "+p+"/contacts/{book}/{$}", h.contacts)
 	h.mux.HandleFunc("GET "+p+"/contacts/{book}/{name}", h.contactPage)
+	h.mux.HandleFunc("GET "+p+"/contacts/{book}/new", h.newContactPage)
+	h.mux.HandleFunc("POST "+p+"/contacts/{book}/new", h.createContact)
+	h.mux.HandleFunc("GET "+p+"/contacts/{book}/{name}/edit", h.editContactPage)
+	h.mux.HandleFunc("POST "+p+"/contacts/{book}/{name}/edit", h.updateContact)
+	h.mux.HandleFunc("GET "+p+"/contacts/{book}/{name}/delete", h.deletePage)
+	h.mux.HandleFunc("POST "+p+"/contacts/{book}/{name}/delete", h.deleteContact)
 	h.mux.HandleFunc("POST "+p+"/contacts/{book}/{name}/photo", h.restorePhoto)
 	h.mux.HandleFunc("POST "+p+"/contacts/{book}/{name}/phones", h.fixPhones)
 	h.mux.HandleFunc("GET "+p+"/photo/{book}/{name}", h.photo)
@@ -458,7 +467,8 @@ func (h *Handler) contacts(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, "contacts.html", map[string]any{
 		"Title": snap.Meta().DisplayName(), "Book": book.Name(), "Groups": groups, "Letters": letters, "Tags": tagsOf(all), "Only": only,
 		"Shown": len(shown), "Counts": counts, "Filter": filter, "Query": r.URL.Query().Get("q"),
-		"Export": h.davPrefix + "/" + h.store.Principal() + "/contacts/" + book.Name() + "/",
+		"Export":   h.davPrefix + "/" + h.store.Principal() + "/contacts/" + book.Name() + "/",
+		"CanWrite": h.write != nil, "Deleted": r.URL.Query().Get("deleted"),
 	})
 }
 
@@ -565,6 +575,7 @@ func (h *Handler) contactPage(w http.ResponseWriter, r *http.Request) {
 		"Issues": contact.Lint(*card, h.region), "PhoneFixes": phoneFixes, "PhonesFixed": r.URL.Query().Get("phones"), "Timeline": h.timeline(book, revs), "Photos": h.photoHistory(book, *card, revs),
 		"IsGroup": contact.IsGroup(*card), "Groups": groups, "Members": members, "Lost": lost,
 		"Object": obj, "HasPhoto": hasPhoto, "PhotoInfo": photoInfo, "Version": card.Version(), "CanWrite": h.write != nil,
+		"CanDelete": h.write != nil && h.edit.Delete != nil, "Saved": r.URL.Query().Get("saved") != "", "Created": r.URL.Query().Get("created") != "",
 		"Restored": r.URL.Query().Get("restored") != "", "Failed": r.URL.Query().Get("error"),
 		"Back": r.URL.Query().Get("back") != "", "VersionRestored": r.URL.Query().Get("version") != "", "Merged": r.URL.Query().Get("merged"),
 		"Raw": h.davPrefix + "/" + h.store.Principal() + "/contacts/" + book.Name() + "/" + name,

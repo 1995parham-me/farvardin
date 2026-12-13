@@ -1,8 +1,12 @@
 {{template "head" .}}
 <div class="pagehead">
   <h1 dir="auto">{{.Title}} <span class="count" data-count>{{.Shown}}</span></h1>
-  <a class="button" href="{{.Export}}" download>{{template "icon" "download"}}Export .vcf</a>
+  <div class="actions">
+    {{if .CanWrite}}<a class="button primary" href="new">{{template "icon" "plus"}}New contact</a>{{end}}
+    <a class="button" href="{{.Export}}" download>{{template "icon" "download"}}Export .vcf</a>
+  </div>
 </div>
+{{if .Deleted}}<p class="flash good" role="status">{{template "icon" "check"}}Deleted {{.Deleted}}. It stays in git; <a href="{{ui "/deleted"}}">Tidy → Deleted</a> brings it back.</p>{{end}}
 
 <div class="toolbar">
   <form class="search big" method="get" role="search">

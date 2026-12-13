@@ -495,3 +495,189 @@ func TestGroups(t *testing.T) {
 		t.Fatalf("contact page groups:\n%s", bobPage)
 	}
 }
+
+// postPage sends a form from the UI's own origin and returns the status
+// and the page it ended on.
+func postPage(t *testing.T, c *http.Client, srv *httptest.Server, path string, form url.Values, origin bool) (int, string, *url.URL) {
+	t.Helper()
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	if origin {
+		req.Header.Set("Origin", srv.URL)
+	}
+
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	b, _ := io.ReadAll(resp.Body)
+
+	return resp.StatusCode, string(b), resp.Request.URL
+}
+
+func TestContactForm(t *testing.T) {
+	t.Parallel()
+
+	srv, c, book := setupRegion(t, "IR")
+
+	resp, err := c.PostForm(srv.URL+"/ui/login", url.Values{"username": {"parham"}, "password": {"s3cret"}, "next": {"/ui/"}}) //nolint:noctx // test
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = resp.Body.Close()
+
+	formCreate(t, c, srv, book)
+	formEdit(t, c, srv, book)
+	formDelete(t, c, srv, book)
+}
+
+// formCreate creates a contact with the form.
+func formCreate(t *testing.T, c *http.Client, srv *httptest.Server, book *store.Collection) {
+	t.Helper()
+
+	if _, body := get(t, c, srv.URL+"/ui/contacts/addressbook/"); !strings.Contains(body, `href="new"`) {
+		t.Fatalf("no New contact button:\n%s", body)
+	}
+
+	if st, body := get(t, c, srv.URL+"/ui/contacts/addressbook/new"); st != http.StatusOK || !strings.Contains(body, `name="given"`) || strings.Contains(body, `name="if_match"`) {
+		t.Fatalf("new form: %d\n%s", st, body)
+	}
+
+	created := url.Values{
+		"given": {"Sara"}, "family": {"Ahmadi"}, "organization": {"Snapp"}, "title": {"Engineer"},
+		"tel": {"0912 345 6789", "+34 600 111 222", ""}, "tel_type": {"cell", "Persian", ""},
+		"email": {"sara@example.com", ""}, "email_type": {"work", ""}, "url": {""}, "url_type": {""},
+		"birthday": {"--03-16"}, "note": {"first line\r\nsecond line"},
+	}
+
+	// A cross-site post writes nothing.
+	if st, _, _ := postPage(t, c, srv, "/ui/contacts/addressbook/new", created, false); st != http.StatusForbidden {
+		t.Fatalf("cross-site create: %d", st)
+	}
+
+	// The add button gives the form back with one more phone row.
+	if st, body, _ := postPage(t, c, srv, "/ui/contacts/addressbook/new", url.Values{"tel": {"0912"}, "tel_type": {""}, "add": {"tel"}}, true); st != http.StatusOK || strings.Count(body, `name="tel"`) != 3 || !strings.Contains(body, `value="0912"`) {
+		t.Fatalf("add a row: %d, %d rows\n%s", st, strings.Count(body, `name="tel"`), body)
+	}
+
+	if st, body, _ := postPage(t, c, srv, "/ui/contacts/addressbook/new", url.Values{"note": {"no name"}}, true); st != http.StatusUnprocessableEntity || !strings.Contains(body, "needs a name") || !strings.Contains(body, "no name") {
+		t.Fatalf("nameless create: %d\n%s", st, body)
+	}
+
+	st, body, u := postPage(t, c, srv, "/ui/contacts/addressbook/new", created, true)
+	if st != http.StatusOK || u.Query().Get("created") != "1" || !strings.Contains(body, "Contact created") {
+		t.Fatalf("create: %d at %s", st, u)
+	}
+
+	name := strings.TrimPrefix(u.Path, "/ui/contacts/addressbook/")
+	data, _, _ := book.Read(name)
+
+	for _, want := range []string{
+		"FN:Sara Ahmadi\r\n", "N:Ahmadi;Sara;;;\r\n", "ORG:Snapp\r\n", "TITLE:Engineer\r\n",
+		"TEL;TYPE=CELL:+989123456789\r\n", "TEL:+34600111222\r\n", "X-ABLabel:Persian\r\n", "EMAIL;TYPE=WORK:sara@example.com\r\n",
+		"BDAY;X-APPLE-OMIT-YEAR=1604:1604-03-16\r\n", `NOTE:first line\nsecond line`, "UID:" + strings.TrimSuffix(name, ".vcf") + "\r\n",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("created card lacks %q:\n%s", want, data)
+		}
+	}
+
+	if revs, _ := book.History(name, 1); revs[0].Requester != "farvardin web UI (parham)" {
+		t.Fatalf("requester %q", revs[0].Requester)
+	}
+}
+
+// formEdit edits Alice with the form.
+func formEdit(t *testing.T, c *http.Client, srv *httptest.Server, book *store.Collection) {
+	t.Helper()
+
+	// Edit Alice: the form shows the card, and a save writes only what changed.
+	snap, _ := book.Snapshot()
+	alice, _ := snap.Lookup("a.vcf")
+	bday := time.Now().AddDate(0, 0, 10).Format("--01-02")
+
+	if _, page := get(t, c, srv.URL+"/ui/contacts/addressbook/a.vcf"); !strings.Contains(page, `href="a.vcf/edit"`) || !strings.Contains(page, `href="a.vcf/delete"`) {
+		t.Fatalf("contact page lacks Edit and Delete:\n%s", page)
+	}
+
+	_, form := get(t, c, srv.URL+"/ui/contacts/addressbook/a.vcf/edit")
+	for _, want := range []string{`name="if_match" value="` + alice.ETag + `"`, `name="given" value="Alice"`, `value="&#43;15555550100"`, `value="` + bday + `"`} {
+		if !strings.Contains(form, want) {
+			t.Fatalf("edit form lacks %q:\n%s", want, form)
+		}
+	}
+
+	edit := url.Values{
+		"if_match": {alice.ETag}, "full_name": {"Alice Example"}, "given": {"Alice"}, "family": {"Example"}, "nickname": {"Ally"},
+		"tel": {"+15555550100", ""}, "tel_type": {"cell", ""}, "birthday": {bday},
+	}
+
+	before, _, _ := book.Read("a.vcf")
+
+	if st, _, u := postPage(t, c, srv, "/ui/contacts/addressbook/a.vcf/edit", edit, true); st != http.StatusOK || u.Query().Get("saved") != "1" {
+		t.Fatalf("edit: %d at %s", st, u)
+	}
+
+	after, _, _ := book.Read("a.vcf")
+	if !strings.Contains(string(after), "NICKNAME:Ally\r\n") || !strings.Contains(string(after), "TEL;TYPE=cell:+15555550100\r\n") || !strings.Contains(string(after), "PHOTO;ENCODING=b;TYPE=JPEG:") {
+		t.Fatalf("edited card:\n%s", after)
+	}
+
+	if strings.Count(string(after), "\r\n") != strings.Count(string(before), "\r\n")+2 {
+		t.Fatalf("an edit of the nickname must add NICKNAME and REV only:\n%s", after)
+	}
+
+	// The form's ETag is now stale: the save is refused and the input kept.
+	edit.Set("nickname", "Allie")
+
+	if st, body, _ := postPage(t, c, srv, "/ui/contacts/addressbook/a.vcf/edit", edit, true); st != http.StatusConflict || !strings.Contains(body, "changed on another device") || !strings.Contains(body, `value="Allie"`) {
+		t.Fatalf("stale edit: %d\n%s", st, body)
+	}
+
+	// The remove button gives the form back without that row.
+	edit.Set("remove", "tel:0")
+
+	if _, body, _ := postPage(t, c, srv, "/ui/contacts/addressbook/a.vcf/edit", edit, true); strings.Contains(body, "15555550100") {
+		t.Fatalf("removed row still shown:\n%s", body)
+	}
+}
+
+// formDelete deletes Alice after the confirm page.
+func formDelete(t *testing.T, c *http.Client, srv *httptest.Server, book *store.Collection) {
+	t.Helper()
+
+	// Delete asks on a page first, then deletes with the ETag it showed.
+	snap, _ := book.Snapshot()
+	alice, _ := snap.Lookup("a.vcf")
+
+	if _, page := get(t, c, srv.URL+"/ui/contacts/addressbook/a.vcf/delete"); !strings.Contains(page, "Delete Alice Example?") || !strings.Contains(page, `value="`+alice.ETag+`"`) {
+		t.Fatalf("delete page:\n%s", page)
+	}
+
+	if st, _, _ := postPage(t, c, srv, "/ui/contacts/addressbook/a.vcf/delete", url.Values{"if_match": {alice.ETag}}, false); st != http.StatusForbidden {
+		t.Fatalf("cross-site delete: %d", st)
+	}
+
+	if _, _, u := postPage(t, c, srv, "/ui/contacts/addressbook/a.vcf/delete", url.Values{"if_match": {"stale"}}, true); u.Query().Get("error") == "" {
+		t.Fatalf("stale delete went through: %s", u)
+	}
+
+	_, body, u := postPage(t, c, srv, "/ui/contacts/addressbook/a.vcf/delete", url.Values{"if_match": {alice.ETag}}, true)
+	if u.Path != "/ui/contacts/addressbook/" || !strings.Contains(body, "Deleted Alice Example") {
+		t.Fatalf("delete: %s\n%s", u, body)
+	}
+
+	if _, _, err := book.Read("a.vcf"); err == nil {
+		t.Fatal("a.vcf is still there")
+	}
+
+	if _, body := get(t, c, srv.URL+"/ui/deleted"); !strings.Contains(body, "Alice Example") {
+		t.Fatalf("deleted page:\n%s", body)
+	}
+}
