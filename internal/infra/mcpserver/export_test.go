@@ -61,3 +61,26 @@ func TestExportContacts(t *testing.T) {
 		}
 	}
 }
+
+func TestExportGroupWithURNUIDs(t *testing.T) {
+	t.Parallel()
+
+	b, s := backend(t)
+	cs := connect(t, b)
+
+	book, _ := s.Collection(store.AddressBook, "addressbook")
+
+	for name, data := range map[string]string{
+		"a.vcf": "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:6f2c3b1e-0000-4000-8000-000000000001\r\nFN:Arash\r\nN:;Arash;;;;\r\nEND:VCARD\r\n",
+		"g.vcf": "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:6f2c3b1e-0000-4000-8000-0000000000ff\r\nFN:Friends\r\nKIND:group\r\nMEMBER:urn:uuid:6f2c3b1e-0000-4000-8000-000000000001\r\nEND:VCARD\r\n",
+	} {
+		if _, _, err := book.Put(name, []byte(data), store.Condition{}, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, isErr, msg := call[ExportOut](t, cs, "export_contacts", map[string]any{"group": "Friends"})
+	if isErr || out.Count != 1 || !strings.Contains(out.Data, "FN:Arash") {
+		t.Fatalf("a member whose UID has the urn:uuid: prefix was left out: %s %+v", msg, out)
+	}
+}

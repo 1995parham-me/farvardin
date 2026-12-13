@@ -139,7 +139,7 @@ func (t tools) exportSelection(gi *groupIndex, in ExportIn) ([]store.Object, []s
 	if ref := strings.TrimSpace(in.Group); ref != "" {
 		if g, err := gi.find(ref); err == nil {
 			members := g.card.Members()
-			keep = func(c contact.Card) bool { return slices.Contains(members, c.UID()) }
+			keep = func(c contact.Card) bool { return slices.Contains(members, memberKey(c)) }
 		} else if gi.categories[ref] > 0 {
 			keep = func(c contact.Card) bool {
 				return slices.ContainsFunc(c.Categories(), func(s string) bool { return strings.EqualFold(s, ref) })
