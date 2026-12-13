@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/1995parham-me/farvardin/internal/domain/contact"
+	"github.com/1995parham-me/farvardin/internal/infra/edits"
 	"github.com/1995parham-me/farvardin/internal/infra/store"
 )
 
@@ -24,8 +26,9 @@ func (t tools) registerGroups(s *mcp.Server, tool func(name, desc string, ann *m
 	mcp.AddTool(s, tool("list_groups", "List the contact groups with their members. A group is a card of its own (iOS and DAVx5 turn it into a contact group on the phone). Categories written on contacts (CATEGORIES) are listed too, read-only.", readOnly()), t.listGroups)
 	mcp.AddTool(s, tool("create_group", "Create a contact group, optionally with members (contact ids from search_contacts). List the groups first: a name that exists is refused.", writes(false)), t.createGroup)
 	mcp.AddTool(s, tool("add_to_group", "Add contacts (ids from search_contacts) to a group, named by its id or its name. Contacts already in it are left as they are.", writes(false)), t.addToGroup)
-	mcp.AddTool(s, tool("remove_from_group", "Remove contacts (ids from search_contacts) from a group, named by its id or its name. The contacts themselves are not changed.", writes(false)), t.removeFromGroup)
+	mcp.AddTool(s, tool("remove_from_group", "Remove contacts (ids from search_contacts) from a group, named by its id or its name. A member whose contact no longer exists is named by its UID (from list_groups). The contacts themselves are not changed.", writes(false)), t.removeFromGroup)
 	mcp.AddTool(s, tool("rename_group", "Rename a group, named by its id or its current name.", writes(false)), t.renameGroup)
+	mcp.AddTool(s, tool("prune_group_members", "List the members of every group whose contact no longer exists (deleted by a phone, or before deletes left the groups). Pass apply to remove them, one change per group.", writes(true)), t.pruneGroupMembers)
 	mcp.AddTool(s, tool("delete_group", "Delete a group card (named by its id or its name). Its members stay; only the grouping goes. It remains in git history.", writes(true)), t.deleteGroup)
 }
 
@@ -34,7 +37,9 @@ type groupIndex struct {
 	book  *store.Collection
 	snap  *store.Snapshot
 	cards map[string]*contact.Card // object name -> parsed card
-	uids  map[string]string        // UID -> object name
+	// uids maps the UID a group names a card by (contact.MemberUID, no
+	// urn:uuid: prefix) to the card's object name.
+	uids map[string]string
 	// groups are the group cards, sorted by name.
 	groups []groupCard
 	// byUID lists the group names each contact UID belongs to, group
@@ -74,7 +79,7 @@ func (t tools) groups(bookName string) (*groupIndex, error) {
 		}
 
 		gi.cards[o.Name] = c
-		if uid := c.UID(); uid != "" {
+		if uid := memberKey(*c); uid != "" {
 			gi.uids[uid] = o.Name
 		}
 
@@ -86,7 +91,7 @@ func (t tools) groups(bookName string) (*groupIndex, error) {
 
 		for _, cat := range c.Categories() {
 			gi.categories[cat]++
-			gi.add(c.UID(), cat)
+			gi.add(memberKey(*c), cat)
 		}
 	}
 
@@ -114,7 +119,11 @@ func (gi *groupIndex) add(uid, name string) {
 }
 
 // of returns the group names of one card.
-func (gi *groupIndex) of(c contact.Card) []string { return gi.byUID[c.UID()] }
+func (gi *groupIndex) of(c contact.Card) []string { return gi.byUID[memberKey(c)] }
+
+// memberKey is the UID groups name a card by: a card's UID may carry the
+// urn:uuid: prefix that contact.Card.Members strips.
+func memberKey(c contact.Card) string { return contact.MemberUID(c.UID()) }
 
 // find resolves a group by object id, or by name ignoring case.
 func (gi *groupIndex) find(ref string) (groupCard, error) {
@@ -144,13 +153,21 @@ func (gi *groupIndex) find(ref string) (groupCard, error) {
 }
 
 // memberUIDs turns contact ids into their UIDs, refusing ids that do not
-// exist, are groups, or have no UID.
-func (gi *groupIndex) memberUIDs(ids []string) ([]string, error) {
+// exist, are groups, or have no UID. With g set (a removal from g), an id
+// that is no card may name a member of g by its UID, so a member whose
+// contact is gone can still be removed.
+func (gi *groupIndex) memberUIDs(ids []string, g *groupCard) ([]string, error) {
 	out := make([]string, 0, len(ids))
 
 	for _, id := range ids {
 		c, ok := gi.cards[id]
 		if !ok {
+			if uid := contact.MemberUID(id); g != nil && slices.Contains(g.card.Members(), uid) {
+				out = append(out, uid)
+
+				continue
+			}
+
 			return nil, fmt.Errorf("contact %q: %w", id, ErrNotFound)
 		}
 
@@ -158,11 +175,11 @@ func (gi *groupIndex) memberUIDs(ids []string) ([]string, error) {
 			return nil, fmt.Errorf("%w: %q is a group, not a contact", ErrBadInput, id)
 		}
 
-		if c.UID() == "" {
+		if memberKey(*c) == "" {
 			return nil, fmt.Errorf("%w: contact %q has no UID to refer to", ErrBadInput, id)
 		}
 
-		out = append(out, c.UID())
+		out = append(out, memberKey(*c))
 	}
 
 	return out, nil
@@ -266,7 +283,7 @@ func (t tools) createGroup(_ context.Context, req *mcp.CallToolRequest, in Creat
 		}
 	}
 
-	uids, err := gi.memberUIDs(in.Members)
+	uids, err := gi.memberUIDs(in.Members, nil)
 	if err != nil {
 		return nil, Group{}, err
 	}
@@ -286,24 +303,24 @@ func (t tools) createGroup(_ context.Context, req *mcp.CallToolRequest, in Creat
 // GroupMembersIn is the input of add_to_group and remove_from_group.
 type GroupMembersIn struct {
 	Group    string   `json:"group"          jsonschema:"the group's id or name"`
-	Contacts []string `json:"contacts"       jsonschema:"contact ids from search_contacts"`
+	Contacts []string `json:"contacts"       jsonschema:"contact ids from search_contacts; for remove_from_group also the UID of a member whose contact is gone"`
 	ETag     string   `json:"etag,omitempty" jsonschema:"the group's etag from list_groups; the change fails if the group changed since"`
 	Book     string   `json:"book,omitempty"`
 }
 
 func (t tools) addToGroup(_ context.Context, req *mcp.CallToolRequest, in GroupMembersIn) (*mcp.CallToolResult, Group, error) {
-	return t.editMembers(req, in, func(members, uids []string) []string {
+	return t.editMembers(req, in, false, func(members, uids []string) []string {
 		return append(members, uids...)
 	})
 }
 
 func (t tools) removeFromGroup(_ context.Context, req *mcp.CallToolRequest, in GroupMembersIn) (*mcp.CallToolResult, Group, error) {
-	return t.editMembers(req, in, func(members, uids []string) []string {
+	return t.editMembers(req, in, true, func(members, uids []string) []string {
 		return slices.DeleteFunc(members, func(m string) bool { return slices.Contains(uids, m) })
 	})
 }
 
-func (t tools) editMembers(req *mcp.CallToolRequest, in GroupMembersIn, edit func(members, uids []string) []string) (*mcp.CallToolResult, Group, error) {
+func (t tools) editMembers(req *mcp.CallToolRequest, in GroupMembersIn, removing bool, edit func(members, uids []string) []string) (*mcp.CallToolResult, Group, error) {
 	if len(in.Contacts) == 0 {
 		return nil, Group{}, fmt.Errorf("%w: name at least one contact", ErrBadInput)
 	}
@@ -318,7 +335,12 @@ func (t tools) editMembers(req *mcp.CallToolRequest, in GroupMembersIn, edit fun
 		return nil, Group{}, err
 	}
 
-	uids, err := gi.memberUIDs(in.Contacts)
+	var from *groupCard
+	if removing {
+		from = &g
+	}
+
+	uids, err := gi.memberUIDs(in.Contacts, from)
 	if err != nil {
 		return nil, Group{}, err
 	}
@@ -329,7 +351,9 @@ func (t tools) editMembers(req *mcp.CallToolRequest, in GroupMembersIn, edit fun
 }
 
 // writeGroup reads the full group card, changes it and writes it back
-// under If-Match.
+// under If-Match. A change that leaves its members and its name as they
+// were writes nothing: a commit that only moves REV would be pushed to
+// every phone.
 func (t tools) writeGroup(req *mcp.CallToolRequest, book string, g groupCard, etag string, change func(*contact.Card)) (*mcp.CallToolResult, Group, error) {
 	_, obj, c, err := t.load(book, g.id)
 	if err != nil {
@@ -341,7 +365,17 @@ func (t tools) writeGroup(req *mcp.CallToolRequest, book string, g groupCard, et
 		ifMatch = obj.ETag
 	}
 
+	members, name := c.Members(), c.DisplayName()
 	change(c)
+
+	if slices.Equal(members, c.Members()) && name == c.DisplayName() {
+		if etag != "" && etag != obj.ETag {
+			return nil, Group{}, fmt.Errorf("group %s: %w", g.id, errChanged)
+		}
+
+		return t.reread(book, g.id)
+	}
+
 	c.Touch(time.Now())
 
 	if _, err := t.b.WriteCard(book, g.id, c.Encode(), ifMatch, requester(req)); err != nil {
@@ -428,4 +462,66 @@ func (t tools) deleteGroup(_ context.Context, req *mcp.CallToolRequest, in Delet
 	}
 
 	return nil, Done{OK: true, Message: fmt.Sprintf("deleted group %s (%d members kept); it remains in git history", g.name, len(g.card.Members()))}, nil
+}
+
+// errChanged is a group whose etag no longer matches, for a change that
+// would write nothing.
+var errChanged = errors.New("the group changed since it was read; list_groups again")
+
+// PruneIn is the input of prune_group_members.
+type PruneIn struct {
+	Book  string `json:"book,omitempty"`
+	Apply bool   `json:"apply,omitempty" jsonschema:"remove the members listed; without it nothing is written"`
+}
+
+// PruneOut lists the groups with members whose contact is gone.
+type PruneOut struct {
+	Groups  []edits.GroupChange `json:"groups"  jsonschema:"each group and the member UIDs (removed) no contact has"`
+	Applied bool                `json:"applied"`
+}
+
+func (t tools) pruneGroupMembers(_ context.Context, req *mcp.CallToolRequest, in PruneIn) (*mcp.CallToolResult, PruneOut, error) {
+	book, err := t.book(in.Book)
+	if err != nil {
+		return nil, PruneOut{}, err
+	}
+
+	res, err := t.editor().PruneMembers(book.Name(), in.Apply, requester(req))
+	if err != nil {
+		return nil, PruneOut{}, err
+	}
+
+	if res == nil {
+		res = []edits.GroupChange{}
+	}
+
+	return nil, PruneOut{Groups: res, Applied: in.Apply}, nil
+}
+
+// groupNote says which groups a change rewrote, for a Done message.
+func groupNote(verb string, changes []edits.GroupChange) string {
+	if len(changes) == 0 {
+		return ""
+	}
+
+	var names, failed []string
+
+	for _, c := range changes {
+		if c.Error != "" {
+			failed = append(failed, c.Name+" ("+c.Error+")")
+		} else {
+			names = append(names, c.Name)
+		}
+	}
+
+	out := ""
+	if len(names) > 0 {
+		out += "; " + verb + " " + strings.Join(names, ", ")
+	}
+
+	if len(failed) > 0 {
+		out += "; not written: " + strings.Join(failed, ", ")
+	}
+
+	return out
 }

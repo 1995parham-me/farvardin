@@ -137,7 +137,7 @@ func (t tools) register(s *mcp.Server) {
 	mcp.AddTool(s, tool("get_contact", "Read one contact by id: every field, and optionally the raw vCard (3.0 as stored, or converted to 4.0) or JSContact.", readOnly()), t.getContact)
 	mcp.AddTool(s, tool("create_contact", "Create a contact. Search first to avoid a duplicate.", writes(false)), t.createContact)
 	mcp.AddTool(s, tool("update_contact", "Change fields of a contact. Only the fields you pass change; a list field you pass (phones, emails, urls) replaces the whole list. Pass the etag from get_contact to avoid overwriting a newer edit from a phone.", writes(false)), t.updateContact)
-	mcp.AddTool(s, tool("delete_contact", "Delete a contact (it stays in git history). Pass the etag you read.", writes(true)), t.deleteContact)
+	mcp.AddTool(s, tool("delete_contact", "Delete a contact (it stays in git history) and take it out of the groups that name it; restore_contact puts it back in them. Pass the etag you read.", writes(true)), t.deleteContact)
 	mcp.AddTool(s, tool("contact_history", "List the changes of a contact, newest first: when, which device, and the revision id of each.", readOnly()), t.contactHistory)
 	mcp.AddTool(s, tool("restore_contact_photo", "Put back the photo a contact had at an earlier revision (from contact_history), for example a full photo a phone replaced with a thumbnail.", writes(false)), t.restorePhoto)
 	mcp.AddTool(s, tool("fix_contact_phones", "Write a contact's phone numbers that have no country code in international (E.164) form, the fixes lint_contacts suggests. Labels and every other field stay as they are. Pass the etag you read.", writes(false)), t.fixPhones)
@@ -666,21 +666,17 @@ type Done struct {
 }
 
 func (t tools) deleteContact(_ context.Context, req *mcp.CallToolRequest, in DeleteIn) (*mcp.CallToolResult, Done, error) {
-	book, obj, c, err := t.load(in.Book, in.ID)
+	book, _, _, err := t.load(in.Book, in.ID)
 	if err != nil {
 		return nil, Done{}, err
 	}
 
-	ifMatch := in.ETag
-	if ifMatch == "" {
-		ifMatch = obj.ETag
-	}
-
-	if err := t.b.Delete(store.AddressBook, book.Name(), in.ID, ifMatch, requester(req)); err != nil {
+	res, err := t.editor().DeleteContact(book.Name(), in.ID, in.ETag, requester(req))
+	if err != nil {
 		return nil, Done{}, err
 	}
 
-	return nil, Done{OK: true, Message: "deleted " + c.DisplayName() + "; it remains in git history"}, nil
+	return nil, Done{OK: true, Message: "deleted " + res.Display + groupNote("taken out of", res.Groups) + "; it remains in git history"}, nil
 }
 
 // HistoryIn is the input of contact_history.

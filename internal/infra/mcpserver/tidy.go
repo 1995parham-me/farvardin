@@ -26,9 +26,9 @@ func (t tools) editor() edits.Editor {
 func (t tools) registerTidy(s *mcp.Server, tool func(name, desc string, ann *mcp.ToolAnnotations) *mcp.Tool) {
 	mcp.AddTool(s, tool("find_duplicate_contacts", "List groups of contacts that look like the same one: they share a phone number (compared in international form), an email address or a name. A company and its people, or two people of one company, are not grouped by a shared number or email. A number on two cards makes SMS and call naming pick one of them; merge_contacts combines a group, mark_not_duplicates hides a group of different contacts.", readOnly()), t.findDuplicates)
 	mcp.AddTool(s, tool("mark_not_duplicates", "Mark a group from find_duplicate_contacts as different contacts (pass all its ids), so it is no longer listed. It comes back only if another card joins the group. Nothing in the contacts changes; the web UI can show hidden groups again.", writes(false)), t.markNotDuplicates)
-	mcp.AddTool(s, tool("merge_contacts", "Merge contacts into one: the kept contact gets what only the others have (phone numbers, emails, links, addresses, dates, a note, the larger photo), then the others are deleted. They stay in git history and list_deleted_contacts can bring them back. Pass the etag of every contact you read.", writes(true)), t.mergeContacts)
+	mcp.AddTool(s, tool("merge_contacts", "Merge contacts into one: the kept contact gets what only the others have (phone numbers, emails, links, addresses, dates, a note, the larger photo), then the others are deleted and every group that had one of them has the kept contact instead. They stay in git history and list_deleted_contacts can bring them back. Pass the etag of every contact you read.", writes(true)), t.mergeContacts)
 	mcp.AddTool(s, tool("list_deleted_contacts", "List contacts that were deleted (by a phone, the web UI or MCP), newest first, with who deleted them. restore_contact brings one back.", readOnly()), t.listDeleted)
-	mcp.AddTool(s, tool("restore_contact", "Bring back a deleted contact (id from list_deleted_contacts) as it was before the delete, or put an existing contact back as it was at an earlier revision (from contact_history; pass its etag too). The restore is a new change on top; nothing is rewritten.", writes(false)), t.restoreContact)
+	mcp.AddTool(s, tool("restore_contact", "Bring back a deleted contact (id from list_deleted_contacts) as it was before the delete, back in the groups it was in when it was deleted, or put an existing contact back as it was at an earlier revision (from contact_history; pass its etag too). The restore is a new change on top; nothing is rewritten.", writes(false)), t.restoreContact)
 	mcp.AddTool(s, tool("fix_all_contact_phones", "Write every phone number that has no country code in international (E.164) form, in every contact lint_contacts reports as fixable. One change per contact; labels and other fields stay as they are.", writes(false)), t.fixAllPhones)
 }
 
@@ -100,8 +100,9 @@ type MergeIn struct {
 type MergeOut struct {
 	ContactDetail
 
-	Merged []string          `json:"merged"`
-	Failed map[string]string `json:"not_deleted,omitempty" jsonschema:"contacts merged but not deleted, with the reason; their content is in the kept contact"`
+	Merged []string            `json:"merged"`
+	Failed map[string]string   `json:"not_deleted,omitempty" jsonschema:"contacts merged but not deleted, with the reason; their content is in the kept contact"`
+	Groups []edits.GroupChange `json:"groups,omitempty"      jsonschema:"groups whose members were rewritten: the merged contacts' UIDs replaced by the kept one's"`
 }
 
 func (t tools) mergeContacts(_ context.Context, req *mcp.CallToolRequest, in MergeIn) (*mcp.CallToolResult, MergeOut, error) {
@@ -141,7 +142,7 @@ func (t tools) mergeContacts(_ context.Context, req *mcp.CallToolRequest, in Mer
 		return nil, MergeOut{}, err
 	}
 
-	return nil, MergeOut{ContactDetail: t.detail(book.Name(), obj, *stored), Merged: res.Merged, Failed: res.Failed}, nil
+	return nil, MergeOut{ContactDetail: t.detail(book.Name(), obj, *stored), Merged: res.Merged, Failed: res.Failed, Groups: res.Groups}, nil
 }
 
 // DeletedContact is one deleted contact.

@@ -233,7 +233,9 @@ type person struct {
 	LowRes   bool
 	PhotoW   int
 	Issues   int
-	UID      string
+	// UID is the UID group cards name the contact by: without the
+	// urn:uuid: prefix, as contact.Card.Members returns it.
+	UID string
 	// IsGroup marks a group card; Members counts its members.
 	IsGroup bool
 	Members int
@@ -268,7 +270,7 @@ func (h *Handler) people(book *store.Collection) ([]person, *store.Snapshot, err
 			continue
 		}
 
-		p.Name, p.Org, p.Issues, p.UID = card.DisplayName(), card.Organization(), 0, card.UID()
+		p.Name, p.Org, p.Issues, p.UID = card.DisplayName(), card.Organization(), 0, contact.MemberUID(card.UID())
 
 		if contact.IsGroup(*card) {
 			p.IsGroup = true

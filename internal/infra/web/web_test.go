@@ -456,8 +456,10 @@ func TestGroups(t *testing.T) {
 
 	srv, c, book := setup(t)
 
+	// Bob's UID carries the urn:uuid: prefix (iOS writes it so); the group
+	// names him without it.
 	const (
-		bob   = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:bob\r\nFN:Bob Builder\r\nN:Builder;Bob;;;\r\nCATEGORIES:Neighbours\r\nEND:VCARD\r\n"
+		bob   = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:urn:uuid:bob\r\nFN:Bob Builder\r\nN:Builder;Bob;;;\r\nCATEGORIES:Neighbours\r\nEND:VCARD\r\n"
 		group = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:g1\r\nFN:Home Services\r\nN:Home Services;;;;\r\nX-ADDRESSBOOKSERVER-KIND:group\r\n" +
 			"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:bob\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:gone\r\nEND:VCARD\r\n"
 	)
