@@ -16,7 +16,7 @@ require (
 	github.com/nyaruka/phonenumbers v1.8.1
 	github.com/prometheus/client_golang v1.25.0
 	github.com/teambition/rrule-go v1.8.2
-	github.com/urfave/cli/v3 v3.14.0
+	github.com/urfave/cli/v3 v3.15.2
 	golang.org/x/crypto v0.61.0
 	golang.org/x/image v0.49.0
 	golang.org/x/term v0.49.0
